@@ -68,8 +68,11 @@ export const api = {
   generateNotes: (lessonId) =>
     request(`/lessons/${lessonId}/notes/generate`, { method: 'POST' }),
   getQuiz: (lessonId) => request(`/lessons/${lessonId}/quiz`),
-  generateQuiz: (lessonId) =>
-    request(`/lessons/${lessonId}/quiz/generate`, { method: 'POST' }),
+  generateQuiz: (lessonId, fallback = null) =>
+    request(`/lessons/${lessonId}/quiz/generate`, {
+      method: 'POST',
+      body: JSON.stringify(fallback || {}),
+    }),
   swapSegmentVideo: (lessonId, segmentId, videoId = null) =>
     request(`/lessons/${lessonId}/segments/${segmentId}/swap`, {
       method: 'POST',
@@ -89,8 +92,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  generateFlashcards: (lessonId) =>
-    request(`/lessons/${lessonId}/flashcards/generate`, { method: 'POST' }),
+  generateFlashcards: (lessonId, fallback = null) =>
+    request(`/lessons/${lessonId}/flashcards/generate`, {
+      method: 'POST',
+      body: JSON.stringify(fallback || {}),
+    }),
   reviewFlashcard: (lessonId, cardId, gotIt) =>
     request(`/lessons/${lessonId}/flashcards/${cardId}/review`, {
       method: 'POST',

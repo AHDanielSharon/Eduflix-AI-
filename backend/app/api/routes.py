@@ -1018,17 +1018,27 @@ def api_get_chat(lesson_id: str, db: Session = Depends(get_db)):
 def api_ask_tutor(lesson_id: str, req: TutorAskRequest, request: Request, db: Session = Depends(get_db)):
     enforce_rate_limit(request, "ask_tutor", max_requests=20, window_seconds=60)
     lesson = db.get(Lesson, lesson_id)
-    if not lesson:
-        raise HTTPException(status_code=404, detail="Lesson not found.")
 
-    # Snapshot all needed data BEFORE calling Gemini so NO SQLite write lock is held!
-    topic = lesson.topic
-    summary = lesson.summary
-    is_demo = lesson.is_demo
-    source_notes = lesson.source_notes_text or ""
-    video_lang = lesson.video_language or "en"
-    seg_dicts = _segment_dicts(lesson)
-    history = [{"role": m.role, "content": m.content} for m in lesson.chat_messages]
+    if lesson:
+        topic = lesson.topic
+        summary = lesson.summary
+        is_demo = lesson.is_demo
+        source_notes = lesson.source_notes_text or ""
+        video_lang = lesson.video_language or "en"
+        seg_dicts = _segment_dicts(lesson)
+        history = [{"role": m.role, "content": m.content} for m in lesson.chat_messages]
+    elif req.fallback_context:
+        # Stateless fallback for serverless cold starts (e.g. Vercel /tmp SQLite on a fresh container)
+        fb = req.fallback_context
+        topic = fb.topic or fb.title or "Lesson"
+        summary = fb.summary or ""
+        is_demo = fb.is_demo
+        source_notes = ""
+        video_lang = fb.video_language or "en"
+        seg_dicts = fb.segments or []
+        history = fb.chat_history or []
+    else:
+        raise HTTPException(status_code=404, detail="Lesson not found.")
 
     # Call Gemini + on-demand transcript fetcher OUTSIDE any DB write transaction
     reply = answer_student_question(
@@ -1044,25 +1054,37 @@ def api_ask_tutor(lesson_id: str, req: TutorAskRequest, request: Request, db: Se
         video_language=video_lang,
     )
 
-    user_msg = ChatMessage(
-        lesson_id=lesson_id,
-        role="user",
-        content=req.question,
-        chapter_context=reply["chapter_context"],
-        is_demo=is_demo,
-    )
-    ai_msg = ChatMessage(
-        lesson_id=lesson_id,
+    if lesson:
+        user_msg = ChatMessage(
+            lesson_id=lesson_id,
+            role="user",
+            content=req.question,
+            chapter_context=reply["chapter_context"],
+            is_demo=is_demo,
+        )
+        ai_msg = ChatMessage(
+            lesson_id=lesson_id,
+            role="assistant",
+            content=reply["content"],
+            chapter_context=reply["chapter_context"],
+            is_demo=reply["is_demo"],
+        )
+        db.add(user_msg)
+        db.add(ai_msg)
+        db.commit()
+        db.refresh(ai_msg)
+        return ai_msg
+
+    # Return stateless response cleanly if this serverless instance didn't have the ephemeral DB row
+    import uuid
+    return ChatMessageSchema(
+        id=str(uuid.uuid4()),
         role="assistant",
         content=reply["content"],
         chapter_context=reply["chapter_context"],
         is_demo=reply["is_demo"],
+        created_at=datetime.now(timezone.utc),
     )
-    db.add(user_msg)
-    db.add(ai_msg)
-    db.commit()
-    db.refresh(ai_msg)
-    return ai_msg
 
 
 @router.get("/lessons/{lesson_id}/notes", response_model=LessonNotesSchema)
@@ -1134,39 +1156,66 @@ def api_get_quiz(lesson_id: str, db: Session = Depends(get_db)):
 
 
 @router.post("/lessons/{lesson_id}/quiz/generate", response_model=QuizSetSchema)
-def api_generate_quiz(lesson_id: str, request: Request, db: Session = Depends(get_db)):
+def api_generate_quiz(
+    lesson_id: str,
+    request: Request,
+    fallback: dict[str, Any] | None = None,
+    db: Session = Depends(get_db),
+):
     enforce_rate_limit(request, "generate_quiz", max_requests=6, window_seconds=60)
     lesson = db.get(Lesson, lesson_id)
-    if not lesson:
-        raise HTTPException(status_code=404, detail="Lesson not found.")
-    result = generate_lesson_quiz(
-        topic=lesson.topic,
-        lesson_summary=lesson.summary,
-        segments=_segment_dicts(lesson),
-        source_notes_text=lesson.source_notes_text or "",
-        is_demo=lesson.is_demo,
-    )
-    if lesson.quiz_set:
-        lesson.quiz_set.mcqs = result["mcqs"]
-        lesson.quiz_set.short_answers = result["short_answers"]
-        lesson.quiz_set.is_demo = result["is_demo"]
+    if lesson:
+        topic = lesson.topic
+        summary = lesson.summary
+        seg_dicts = _segment_dicts(lesson)
+        source_notes = lesson.source_notes_text or ""
+        is_demo = lesson.is_demo
+    elif fallback:
+        topic = fallback.get("topic") or fallback.get("title") or "Lesson"
+        summary = fallback.get("summary") or ""
+        seg_dicts = fallback.get("segments") or []
+        source_notes = ""
+        is_demo = bool(fallback.get("is_demo", False))
     else:
-        db.add(
-            QuizSet(
-                lesson_id=lesson.id,
-                mcqs=result["mcqs"],
-                short_answers=result["short_answers"],
-                is_demo=result["is_demo"],
+        raise HTTPException(status_code=404, detail="Lesson not found.")
+
+    result = generate_lesson_quiz(
+        topic=topic,
+        lesson_summary=summary,
+        segments=seg_dicts,
+        source_notes_text=source_notes,
+        is_demo=is_demo,
+    )
+    if lesson:
+        if lesson.quiz_set:
+            lesson.quiz_set.mcqs = result["mcqs"]
+            lesson.quiz_set.short_answers = result["short_answers"]
+            lesson.quiz_set.is_demo = result["is_demo"]
+        else:
+            db.add(
+                QuizSet(
+                    lesson_id=lesson.id,
+                    mcqs=result["mcqs"],
+                    short_answers=result["short_answers"],
+                    is_demo=result["is_demo"],
+                )
             )
+        db.commit()
+        db.refresh(lesson)
+        return QuizSetSchema(
+            lesson_id=lesson.id,
+            mcqs=lesson.quiz_set.mcqs,
+            short_answers=lesson.quiz_set.short_answers,
+            is_demo=lesson.quiz_set.is_demo,
+            updated_at=lesson.quiz_set.updated_at,
         )
-    db.commit()
-    db.refresh(lesson)
+
     return QuizSetSchema(
-        lesson_id=lesson.id,
-        mcqs=lesson.quiz_set.mcqs,
-        short_answers=lesson.quiz_set.short_answers,
-        is_demo=lesson.quiz_set.is_demo,
-        updated_at=lesson.quiz_set.updated_at,
+        lesson_id=lesson_id,
+        mcqs=result["mcqs"],
+        short_answers=result["short_answers"],
+        is_demo=result["is_demo"],
+        updated_at=datetime.now(timezone.utc),
     )
 
 
@@ -1313,17 +1362,28 @@ def api_create_flashcard(lesson_id: str, req: FlashcardCreateRequest, db: Sessio
 
 
 @router.post("/lessons/{lesson_id}/flashcards/generate", response_model=list[FlashcardSchema])
-def api_generate_flashcards(lesson_id: str, request: Request, db: Session = Depends(get_db)):
+def api_generate_flashcards(
+    lesson_id: str,
+    request: Request,
+    fallback: dict[str, Any] | None = None,
+    db: Session = Depends(get_db),
+):
     enforce_rate_limit(request, "generate_flashcards", max_requests=6, window_seconds=60)
     lesson = db.get(Lesson, lesson_id)
-    if not lesson:
+    if lesson:
+        topic = lesson.topic
+        summary = lesson.summary
+        source_notes = lesson.source_notes_text or ""
+        is_demo = lesson.is_demo
+        seg_dicts = _segment_dicts(lesson)
+    elif fallback:
+        topic = fallback.get("topic") or fallback.get("title") or "Lesson"
+        summary = fallback.get("summary") or ""
+        source_notes = ""
+        is_demo = bool(fallback.get("is_demo", False))
+        seg_dicts = fallback.get("segments") or []
+    else:
         raise HTTPException(status_code=404, detail="Lesson not found.")
-
-    topic = lesson.topic
-    summary = lesson.summary
-    source_notes = lesson.source_notes_text or ""
-    is_demo = lesson.is_demo
-    seg_dicts = _segment_dicts(lesson)
 
     # Call Gemini outside DB write lock
     cards_data = generate_lesson_flashcards(
@@ -1334,18 +1394,35 @@ def api_generate_flashcards(lesson_id: str, request: Request, db: Session = Depe
         is_demo=is_demo,
     )
 
-    for c in cards_data:
-        db.add(
-            Flashcard(
-                lesson_id=lesson_id,
-                front=c["front"],
-                back=c["back"],
-                chapter=c.get("chapter", ""),
+    if lesson:
+        for c in cards_data:
+            db.add(
+                Flashcard(
+                    lesson_id=lesson_id,
+                    front=c["front"],
+                    back=c["back"],
+                    chapter=c.get("chapter", ""),
+                )
             )
+        db.commit()
+        db.refresh(lesson)
+        return lesson.flashcards
+
+    import uuid
+    now = datetime.now(timezone.utc)
+    return [
+        FlashcardSchema(
+            id=str(uuid.uuid4()),
+            lesson_id=lesson_id,
+            front=c["front"],
+            back=c["back"],
+            chapter=c.get("chapter", ""),
+            mastery_level=0,
+            review_count=0,
+            created_at=now,
         )
-    db.commit()
-    db.refresh(lesson)
-    return lesson.flashcards
+        for c in cards_data
+    ]
 
 
 @router.post("/lessons/{lesson_id}/flashcards/{card_id}/review", response_model=FlashcardSchema)

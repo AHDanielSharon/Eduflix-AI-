@@ -53,6 +53,25 @@ export default function LessonPage({ lesson: initialLesson, onGoHome }) {
   const segments = lesson?.segments || []
   const activeSegment = segments[activeIndex]
 
+  const fallbackLessonContext = {
+    topic: lesson.topic || lesson.title || '',
+    title: lesson.title || '',
+    summary: lesson.summary || '',
+    video_language: lesson.video_language || 'en',
+    is_demo: Boolean(lesson.is_demo),
+    segments: segments.map((s) => ({
+      video_id: s.video_id,
+      video_title: s.video_title,
+      channel_name: s.channel_name,
+      chapter_title: s.chapter_title,
+      subtopic_title: s.subtopic_title,
+      difficulty: s.difficulty,
+      summary: s.summary,
+      key_points: s.key_points || [],
+      transcript_snippet: s.transcript_snippet || '',
+    })),
+  }
+
   const flashNotice = (msg) => {
     setNotice(msg)
     setTimeout(() => setNotice(''), 2800)
@@ -362,6 +381,7 @@ export default function LessonPage({ lesson: initialLesson, onGoHome }) {
               <AiTutorPanel
                 lessonId={lesson.id}
                 lessonTitle={lesson.title}
+                lessonContext={fallbackLessonContext}
                 activeChapterIndex={activeIndex}
                 activeChapterTitle={activeSegment?.chapter_title}
                 isDemo={lesson.is_demo}
@@ -379,12 +399,15 @@ export default function LessonPage({ lesson: initialLesson, onGoHome }) {
       {activeTab === 'quiz' && (
         <QuizPanel
           lessonId={lesson.id}
+          lessonContext={fallbackLessonContext}
           segments={segments}
           onWatchChapter={handleWatchChapterFromQuiz}
         />
       )}
 
-      {activeTab === 'flashcards' && <FlashcardsPanel lessonId={lesson.id} />}
+      {activeTab === 'flashcards' && (
+        <FlashcardsPanel lessonId={lesson.id} lessonContext={fallbackLessonContext} />
+      )}
 
       {showSources && (
         <SourceReviewModal

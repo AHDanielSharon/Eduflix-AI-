@@ -24,7 +24,7 @@ function diffChip(diff) {
   }
 }
 
-export default function QuizPanel({ lessonId, segments = [], onWatchChapter }) {
+export default function QuizPanel({ lessonId, lessonContext = null, segments = [], onWatchChapter }) {
   const [quiz, setQuiz] = useState(null)
   const [loading, setLoading] = useState(true)
   const [generating, setGenerating] = useState(false)
@@ -54,7 +54,7 @@ export default function QuizPanel({ lessonId, segments = [], onWatchChapter }) {
   const handleGenerate = async () => {
     setGenerating(true)
     try {
-      const data = await api.generateQuiz(lessonId)
+      const data = await api.generateQuiz(lessonId, lessonContext)
       setQuiz(data)
       setAnswers({})
       setSubmitted(false)

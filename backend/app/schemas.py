@@ -158,10 +158,21 @@ class VideoAnalyseRequest(BaseModel):
     candidates: list[dict[str, Any]]
 
 
+class FallbackLessonContext(BaseModel):
+    topic: str = ""
+    title: str = ""
+    summary: str = ""
+    video_language: str = "en"
+    is_demo: bool = False
+    segments: list[dict[str, Any]] = Field(default_factory=list)
+    chat_history: list[dict[str, str]] = Field(default_factory=list)
+
+
 class TutorAskRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=2000)
     chapter_index: int | None = None
     quick_action: str | None = None
+    fallback_context: FallbackLessonContext | None = None
 
 
 class ChatMessageSchema(BaseModel):

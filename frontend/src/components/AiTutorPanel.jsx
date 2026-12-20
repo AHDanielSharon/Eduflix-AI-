@@ -166,6 +166,7 @@ function renderFormattedText(text, onJumpToTimestamp) {
 export default function AiTutorPanel({
   lessonId,
   lessonTitle = 'Lesson',
+  lessonContext = null,
   activeChapterIndex,
   activeChapterTitle,
   isDemo,
@@ -251,6 +252,15 @@ export default function AiTutorPanel({
         question: trimmed,
         chapter_index: activeChapterIndex,
         quick_action: quickAction,
+        fallback_context: lessonContext
+          ? {
+              ...lessonContext,
+              chat_history: messages
+                .slice(-6)
+                .filter((m) => !String(m.id).startsWith('err-'))
+                .map((m) => ({ role: m.role, content: String(m.content || '').slice(0, 500) })),
+            }
+          : null,
       })
       setMessages((prev) => [...prev, reply])
     } catch (err) {

@@ -11,7 +11,7 @@ import {
 } from 'lucide-react'
 import { api } from '../api/client'
 
-export default function FlashcardsPanel({ lessonId }) {
+export default function FlashcardsPanel({ lessonId, lessonContext = null }) {
   const [cards, setCards] = useState([])
   const [loading, setLoading] = useState(true)
   const [generating, setGenerating] = useState(false)
@@ -39,7 +39,7 @@ export default function FlashcardsPanel({ lessonId }) {
   const handleGenerate = async () => {
     setGenerating(true)
     try {
-      const data = await api.generateFlashcards(lessonId)
+      const data = await api.generateFlashcards(lessonId, lessonContext)
       setCards(data)
       setCurrentIdx(0)
       setFlipped(false)
