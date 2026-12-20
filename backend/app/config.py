@@ -1,10 +1,12 @@
 """Application configuration loaded from environment variables."""
 
 from functools import lru_cache
+import os
 from pathlib import Path
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+_DEFAULT_DB_PATH = Path("/tmp/eduflix.db") if os.environ.get("VERCEL") else (BASE_DIR / "eduflix.db")
 
 
 class Settings(BaseSettings):
@@ -23,7 +25,7 @@ class Settings(BaseSettings):
     google_cse_api_key: str = ""
     google_cse_cx: str = ""
 
-    database_url: str = f"sqlite:///{(BASE_DIR / 'eduflix.db').as_posix()}"
+    database_url: str = f"sqlite:///{_DEFAULT_DB_PATH.as_posix()}"
 
     # Initial configurable relevance weights (sum to 1.0)
     weight_semantic_relevance: float = 0.35
