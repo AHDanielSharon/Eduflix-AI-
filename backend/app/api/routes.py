@@ -1,5 +1,6 @@
 """FastAPI REST API routes and real backend lesson-generation pipeline runner."""
 
+import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import threading
 import time
@@ -868,6 +869,13 @@ def api_generate_lesson(req: GenerateLessonRequest, request: Request, db: Sessio
     db.commit()
     db.refresh(job)
 
+    if os.environ.get("VERCEL"):
+        # Serverless functions freeze background threads after response, so run synchronously on Vercel
+        _run_pipeline_job(job.id, req.topic.strip(), req.mode, req.language)
+        db.expire_all()
+        job = db.get(PipelineJob, job.id)
+        return job
+
     worker = threading.Thread(
         target=_run_pipeline_job,
         args=(job.id, req.topic.strip(), req.mode, req.language),
@@ -917,6 +925,12 @@ async def api_generate_from_notes(
     db.add(job)
     db.commit()
     db.refresh(job)
+
+    if os.environ.get("VERCEL"):
+        _run_notes_pipeline_job(job.id, filename, notes_meta, lang_code)
+        db.expire_all()
+        job = db.get(PipelineJob, job.id)
+        return job
 
     worker = threading.Thread(
         target=_run_notes_pipeline_job,
