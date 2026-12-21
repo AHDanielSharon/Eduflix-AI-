@@ -14,11 +14,13 @@ import {
   Trash2,
   Play,
   Shuffle,
+  Sparkles,
 } from 'lucide-react'
 import VideoPlayer from '../components/VideoPlayer'
 import AiTutorPanel from '../components/AiTutorPanel'
 import QuizPanel from '../components/QuizPanel'
 import FlashcardsPanel from '../components/FlashcardsPanel'
+import RevisionVideoPlayer from '../components/RevisionVideoPlayer'
 import SourceReviewModal from '../components/SourceReviewModal'
 import { DemoLessonBadge } from '../components/ApiStatusBanner'
 import { api } from '../api/client'
@@ -26,6 +28,7 @@ import { formatTime, formatDurationLabel, difficultyBadgeStyle, getLanguageLabel
 
 const TABS = [
   { key: 'learn', label: 'Videos & AI Tutor', icon: PlayCircle },
+  { key: 'revision', label: 'AI Revision Video', icon: Sparkles },
   { key: 'quiz', label: 'MCQs & Practice Quiz', icon: HelpCircle },
   { key: 'flashcards', label: 'Flashcards', icon: Layers },
 ]
@@ -395,6 +398,14 @@ export default function LessonPage({ lesson: initialLesson, onGoHome }) {
             </div>
           </div>
         </div>
+      )}
+
+      {activeTab === 'revision' && (
+        <RevisionVideoPlayer
+          lessonId={lesson.id}
+          lessonContext={fallbackLessonContext}
+          topic={lesson.topic}
+        />
       )}
 
       {activeTab === 'quiz' && (

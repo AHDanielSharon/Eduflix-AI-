@@ -104,4 +104,9 @@ export const api = {
     }),
   deleteFlashcard: (lessonId, cardId) =>
     request(`/lessons/${lessonId}/flashcards/${cardId}`, { method: 'DELETE' }),
+  generateRevisionVideo: (lessonId, fallback = null) =>
+    request(`/lessons/${lessonId}/revision-video/generate`, {
+      method: 'POST',
+      body: JSON.stringify(fallback || {}),
+    }),
 }

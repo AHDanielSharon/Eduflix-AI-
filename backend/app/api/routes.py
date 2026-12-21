@@ -39,6 +39,7 @@ from app.modules.notes_parser import (
 )
 from app.modules.quiz_generator import generate_lesson_quiz
 from app.modules.rate_limiter import enforce_rate_limit
+from app.modules.revision_video_generator import generate_revision_video_storyboard
 from app.modules.relevance_analyser import analyse_candidates
 from app.modules.search_engine import discover_sources_for_subtopic
 from app.modules.segment_selector import select_best_segment
@@ -1453,3 +1454,41 @@ def api_delete_flashcard(lesson_id: str, card_id: str, db: Session = Depends(get
     db.delete(card)
     db.commit()
     return {"deleted": True, "card_id": card_id}
+
+
+# ---------------------------------------------------------------------------
+# AI Last-Minute Revision Video Storyboard (Stateless Vercel-Ready)
+# ---------------------------------------------------------------------------
+
+
+@router.post("/lessons/{lesson_id}/revision-video/generate")
+def api_generate_revision_video(
+    lesson_id: str,
+    request: Request,
+    fallback: dict[str, Any] | None = None,
+    db: Session = Depends(get_db),
+):
+    enforce_rate_limit(request, "generate_revision_video", max_requests=6, window_seconds=60)
+    lesson = db.get(Lesson, lesson_id)
+    if lesson:
+        topic = lesson.topic
+        summary = lesson.summary
+        seg_dicts = _segment_dicts(lesson)
+        source_notes = lesson.source_notes_text or ""
+        is_demo = lesson.is_demo
+    elif fallback:
+        topic = fallback.get("topic") or fallback.get("title") or "Lesson"
+        summary = fallback.get("summary") or ""
+        seg_dicts = fallback.get("segments") or []
+        source_notes = fallback.get("source_notes_text") or ""
+        is_demo = bool(fallback.get("is_demo", False))
+    else:
+        raise HTTPException(status_code=404, detail="Lesson not found.")
+
+    return generate_revision_video_storyboard(
+        topic=topic,
+        lesson_summary=summary,
+        segments=seg_dicts,
+        source_notes_text=source_notes,
+        is_demo=is_demo,
+    )
