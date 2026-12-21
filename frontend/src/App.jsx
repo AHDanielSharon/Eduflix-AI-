@@ -48,6 +48,50 @@ export default function App() {
     }
   }
 
+  const startOptimisticProgress = (label, language) => {
+    stopPolling()
+    const startedAt = Date.now()
+    setActiveJob({
+      id: 'pending',
+      topic: label,
+      mode: 'live',
+      language,
+      status: 'running',
+      stage: 'understanding_topic',
+      stage_label: 'Uploading & reading document...',
+      progress_pct: 12,
+      logs: [{ stage: 'upload', message: `Sending '${label}' to EDUFLIX AI...` }],
+    })
+    setView('generating')
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+
+    const milestones = [
+      [2, 24, 'understanding_topic', 'Analyzing content & extracting topics...'],
+      [5, 44, 'searching_sources', 'Searching matching educational videos...'],
+      [9, 64, 'checking_relevance', 'Checking relevance & language accuracy...'],
+      [14, 78, 'selecting_segments', 'Preparing chapter playback windows...'],
+      [20, 88, 'arranging_lesson', 'Organizing lesson sequence...'],
+      [28, 93, 'preparing_player', 'Finalizing lesson & document index...'],
+    ]
+
+    pollRef.current = setInterval(() => {
+      const elapsedSec = Math.floor((Date.now() - startedAt) / 1000)
+      let current = milestones[0]
+      for (const m of milestones) {
+        if (elapsedSec >= m[0]) current = m
+      }
+      setActiveJob((prev) => {
+        if (!prev || prev.id !== 'pending') return prev
+        return {
+          ...prev,
+          stage: current[2],
+          stage_label: `${current[3]} (${elapsedSec}s)`,
+          progress_pct: current[1],
+        }
+      })
+    }, 600)
+  }
+
   const handleGoHome = () => {
     stopPolling()
     setView('home')
@@ -99,29 +143,45 @@ export default function App() {
   }
 
   const handleGenerate = async (topic, language = 'en') => {
-    stopPolling()
     setError('')
+    startOptimisticProgress(topic, language)
     try {
       const job = await api.generateLesson(topic, 'auto', language)
+      stopPolling()
       setActiveJob(job)
-      setView('generating')
-      window.scrollTo({ top: 0, behavior: 'smooth' })
+      if (job.status === 'completed' && job.lesson_id) {
+        const detail = await api.getLesson(job.lesson_id)
+        setActiveLesson(detail)
+        setView('lesson')
+        loadBootstrap()
+        return
+      }
       pollJobUntilDone(job.id)
     } catch (err) {
+      stopPolling()
+      setView('home')
       setError(err.message)
     }
   }
 
   const handleGenerateFromNotes = async (file, language = 'en') => {
-    stopPolling()
     setError('')
+    startOptimisticProgress(file.name, language)
     try {
       const job = await api.generateFromNotes(file, language)
+      stopPolling()
       setActiveJob(job)
-      setView('generating')
-      window.scrollTo({ top: 0, behavior: 'smooth' })
+      if (job.status === 'completed' && job.lesson_id) {
+        const detail = await api.getLesson(job.lesson_id)
+        setActiveLesson(detail)
+        setView('lesson')
+        loadBootstrap()
+        return
+      }
       pollJobUntilDone(job.id)
     } catch (err) {
+      stopPolling()
+      setView('home')
       setError(err.message)
     }
   }

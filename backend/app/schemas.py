@@ -115,6 +115,7 @@ class LessonDetailSchema(BaseModel):
     topic: str
     title: str
     summary: str
+    source_notes_text: str = ""
     difficulty_range: str
     video_language: str = "en"
     total_duration_seconds: int
@@ -162,6 +163,7 @@ class FallbackLessonContext(BaseModel):
     topic: str = ""
     title: str = ""
     summary: str = ""
+    source_notes_text: str = ""
     video_language: str = "en"
     is_demo: bool = False
     segments: list[dict[str, Any]] = Field(default_factory=list)

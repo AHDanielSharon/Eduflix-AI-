@@ -1033,7 +1033,7 @@ def api_ask_tutor(lesson_id: str, req: TutorAskRequest, request: Request, db: Se
         topic = fb.topic or fb.title or "Lesson"
         summary = fb.summary or ""
         is_demo = fb.is_demo
-        source_notes = ""
+        source_notes = fb.source_notes_text or ""
         video_lang = fb.video_language or "en"
         seg_dicts = fb.segments or []
         history = fb.chat_history or []
@@ -1174,7 +1174,7 @@ def api_generate_quiz(
         topic = fallback.get("topic") or fallback.get("title") or "Lesson"
         summary = fallback.get("summary") or ""
         seg_dicts = fallback.get("segments") or []
-        source_notes = ""
+        source_notes = fallback.get("source_notes_text") or ""
         is_demo = bool(fallback.get("is_demo", False))
     else:
         raise HTTPException(status_code=404, detail="Lesson not found.")
@@ -1379,7 +1379,7 @@ def api_generate_flashcards(
     elif fallback:
         topic = fallback.get("topic") or fallback.get("title") or "Lesson"
         summary = fallback.get("summary") or ""
-        source_notes = ""
+        source_notes = fallback.get("source_notes_text") or ""
         is_demo = bool(fallback.get("is_demo", False))
         seg_dicts = fallback.get("segments") or []
     else:

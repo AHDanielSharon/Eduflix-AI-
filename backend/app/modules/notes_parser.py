@@ -15,7 +15,7 @@ SUPPORTED_EXTENSIONS = {".pdf", ".pptx", ".ppt", ".docx", ".doc", ".txt", ".md"}
 MAX_FILE_SIZE_BYTES = 35 * 1024 * 1024  # 35 MB
 MAX_PDF_PAGES = 120
 CHUNK_CHAR_SIZE = 28000
-MAX_TOTAL_CHAPTERS = 30
+MAX_TOTAL_CHAPTERS = 12
 
 
 def extract_notes_with_metadata(filename: str, raw_bytes: bytes) -> dict[str, Any]:

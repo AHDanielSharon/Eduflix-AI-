@@ -123,6 +123,83 @@ def _clean_output(text: str) -> str:
     return s.strip()
 
 
+_QUERY_STOP_WORDS = {
+    "the", "and", "for", "with", "that", "this", "from", "what", "how", "why", "who",
+    "where", "when", "did", "does", "get", "got", "pdf", "document", "notes", "file",
+    "show", "tell", "give", "find", "much", "many", "about", "explain", "please",
+    "video", "chapter", "his", "her", "their", "its", "was", "were", "are", "have",
+    "has", "had", "can", "could", "will", "would", "all", "entire", "in", "of", "to", "is",
+}
+
+
+def _retrieve_relevant_note_excerpts(source_notes_text: str, question: str, max_chars: int = 9000) -> str:
+    """
+    Search the ENTIRE uploaded PDF/document (even Page 27 of 34!) for exact lines/rows matching
+    the student's question (names, USNs, SGPA, marks, definitions, formulas, tables).
+    Always includes the top header snippet for table column context + best matching windows.
+    """
+    if not source_notes_text or not source_notes_text.strip():
+        return ""
+
+    text = source_notes_text.strip()
+    if len(text) <= max_chars:
+        return text
+
+    # Extract meaningful search keywords (include short identifiers like USNs or initials)
+    raw_tokens = re.findall(r"[a-zA-Z0-9]+", (question or "").lower())
+    keywords = [t for t in raw_tokens if len(t) >= 3 and t not in _QUERY_STOP_WORDS]
+    if not keywords:
+        return text[:max_chars]
+
+    lines = text.splitlines()
+    # Always keep the opening header (column labels / title)
+    header_snippet = "\n".join(lines[:18])[:1500]
+
+    # Score every line by keyword hits (bonus for exact multi-word phrase match!)
+    scored_indices: list[tuple[int, int]] = []
+    q_clean = " ".join(keywords)
+    for idx, line in enumerate(lines):
+        low = line.lower()
+        hits = sum(2 if re.search(rf"\b{re.escape(kw)}\b", low) else (1 if kw in low else 0) for kw in keywords)
+        if q_clean and q_clean in low:
+            hits += 10
+        if hits > 0:
+            scored_indices.append((hits, idx))
+
+    scored_indices.sort(key=lambda x: (-x[0], x[1]))
+
+    # Collect surrounding windows around the top matches (no overlapping duplicates)
+    picked_ranges: list[tuple[int, int]] = []
+    total_chars = len(header_snippet)
+    snippets: list[str] = [f"[Document Header]\n{header_snippet}"]
+
+    for score, idx in scored_indices:
+        if score <= 0:
+            break
+        start = max(0, idx - 3)
+        end = min(len(lines), idx + 5)
+        if any(not (end < ps or start > pe) for ps, pe in picked_ranges):
+            continue
+        block = "\n".join(lines[start:end]).strip()
+        if not block:
+            continue
+        if total_chars + len(block) + 20 > max_chars:
+            if len(snippets) > 1:
+                break
+            block = block[: max(500, max_chars - total_chars - 20)]
+        picked_ranges.append((start, end))
+        snippets.append(f"[Matched Section around line {idx + 1}]\n{block}")
+        total_chars += len(block) + 20
+        if len(snippets) >= 12:
+            break
+
+    # If no specific keyword matched anywhere, fall back to opening excerpt
+    if len(snippets) == 1:
+        return text[:max_chars]
+
+    return "\n\n---\n\n".join(snippets)
+
+
 def answer_student_question(
     topic: str,
     lesson_summary: str,
@@ -177,21 +254,25 @@ def answer_student_question(
 
         uploaded_block = ""
         if source_notes_text and source_notes_text.strip():
+            relevant_notes = _retrieve_relevant_note_excerpts(source_notes_text, question, max_chars=9500)
             uploaded_block = (
-                f"\nSTUDENT'S UPLOADED NOTES EXCERPT:\n\"\"\"\n{source_notes_text[:5000]}\n\"\"\"\n"
+                f"\nUPLOADED DOCUMENT / PDF CONTENT (SEARCHED ACROSS ENTIRE FILE — USE THIS AS PRIMARY FACTUAL SOURCE):\n"
+                f"\"\"\"\n{relevant_notes}\n\"\"\"\n"
             )
 
         system = (
-            "You are EDUFLIX AI, a deeply accurate, crystal-clear personal professor. "
+            "You are EDUFLIX AI, a sharp, deeply accurate personal professor and document analyst. "
             "Write strictly in clean, natural ENGLISH. "
             "FORMATTING RULES (STRICT):\n"
             "- NEVER use LaTeX or dollar-sign math syntax ($ or $$ or \\rightarrow or \\frac). "
             "Write formulas in clean plain Unicode text like: 6CO₂ + 6H₂O → C₆H₁₂O₆ + 6O₂ or O(n log n) or x².\n"
             "- Use clean short headings, bullet points, numbered steps, and **bold** only for key terms.\n"
+            "- If UPLOADED DOCUMENT / PDF CONTENT is provided above, answer directly and accurately from it! "
+            "Extract exact names, USNs, grades, SGPA, marks, numbers, definitions, or facts immediately — "
+            "NEVER tell the student to open the PDF and press Ctrl+F when the matched text is right there!\n"
             "- Whenever a concept appears in ANY video's transcript (Video 1, Video 2, Video 3, Video 4, etc.), "
             "cite it with the EXACT clickable tag format: [V<number> <MM:SS>] — for example: [V1 02:14], [V3 04:05].\n"
-            "- You can cite timestamps from ANY video in the list, not just the currently open video!\n"
-            "- NEVER invent or guess timestamps. If a video has no captions available, state clearly that captions were unavailable for that video and still explain the concept accurately."
+            "- NEVER invent or guess timestamps or numbers."
         )
         prompt = f"""
 Lesson Topic: {topic}

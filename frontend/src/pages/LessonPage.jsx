@@ -57,6 +57,7 @@ export default function LessonPage({ lesson: initialLesson, onGoHome }) {
     topic: lesson.topic || lesson.title || '',
     title: lesson.title || '',
     summary: lesson.summary || '',
+    source_notes_text: lesson.source_notes_text || '',
     video_language: lesson.video_language || 'en',
     is_demo: Boolean(lesson.is_demo),
     segments: segments.map((s) => ({
