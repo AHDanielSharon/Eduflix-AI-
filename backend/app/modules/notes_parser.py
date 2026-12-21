@@ -43,9 +43,15 @@ def extract_notes_with_metadata(filename: str, raw_bytes: bytes) -> dict[str, An
         pages_to_read = min(total_pages, MAX_PDF_PAGES)
         pages: list[str] = []
         for idx in range(pages_to_read):
-            txt = (reader.pages[idx].extract_text() or "").strip()
+            page = reader.pages[idx]
+            try:
+                txt = (page.extract_text(extraction_mode="layout") or "").strip()
+            except Exception:
+                txt = (page.extract_text() or "").strip()
             if txt:
-                pages.append(f"[Page {idx + 1}]\n{txt}")
+                # Collapse excessive horizontal spaces while keeping table rows on single lines!
+                clean_lines = [re.sub(r" {2,}", " | ", ln.strip()) for ln in txt.splitlines() if ln.strip()]
+                pages.append(f"[Page {idx + 1}]\n" + "\n".join(clean_lines))
         text = "\n\n".join(pages)
         if not text.strip():
             raise ValueError(

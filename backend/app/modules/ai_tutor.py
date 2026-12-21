@@ -132,12 +132,14 @@ _QUERY_STOP_WORDS = {
 }
 
 
-def _retrieve_relevant_note_excerpts(source_notes_text: str, question: str, max_chars: int = 9000) -> str:
+def _retrieve_relevant_note_excerpts(source_notes_text: str, question: str, max_chars: int = 12000) -> str:
     """
-    Search the ENTIRE uploaded PDF/document (even Page 27 of 34!) for exact lines/rows matching
-    the student's question (names, USNs, SGPA, marks, definitions, formulas, tables).
-    Always includes the top header snippet for table column context + best matching windows.
+    Search EVERY SINGLE LINE of the entire uploaded PDF/document using IDF-weighted (rarity-based)
+    scoring — so rare names/USNs/terms like 'THUSHARA M' or '1MJ24CS187' ALWAYS rank #1 above
+    repeated words like 'SGPA', 'marks', or page footers, even across 100+ pages!
     """
+    import math
+
     if not source_notes_text or not source_notes_text.strip():
         return ""
 
@@ -145,39 +147,51 @@ def _retrieve_relevant_note_excerpts(source_notes_text: str, question: str, max_
     if len(text) <= max_chars:
         return text
 
-    # Extract meaningful search keywords (include short identifiers like USNs or initials)
     raw_tokens = re.findall(r"[a-zA-Z0-9]+", (question or "").lower())
-    keywords = [t for t in raw_tokens if len(t) >= 3 and t not in _QUERY_STOP_WORDS]
+    keywords = list(dict.fromkeys(t for t in raw_tokens if len(t) >= 3 and t not in _QUERY_STOP_WORDS))
     if not keywords:
         return text[:max_chars]
 
     lines = text.splitlines()
-    # Always keep the opening header (column labels / title)
-    header_snippet = "\n".join(lines[:18])[:1500]
+    n_lines = max(1, len(lines))
+    header_snippet = "\n".join(lines[:20])[:1600]
 
-    # Score every line by keyword hits (bonus for exact multi-word phrase match!)
-    scored_indices: list[tuple[int, int]] = []
-    q_clean = " ".join(keywords)
-    for idx, line in enumerate(lines):
-        low = line.lower()
-        hits = sum(2 if re.search(rf"\b{re.escape(kw)}\b", low) else (1 if kw in low else 0) for kw in keywords)
-        if q_clean and q_clean in low:
-            hits += 10
-        if hits > 0:
-            scored_indices.append((hits, idx))
+    # Compute document frequency (DF) & inverse document frequency (IDF) for every keyword
+    line_lows = [ln.lower() for ln in lines]
+    idf_weights: dict[str, float] = {}
+    for kw in keywords:
+        df = sum(1 for low in line_lows if kw in low)
+        # Rare words (appearing on 1-2 lines) get HUGE weight; common boilerplate words get low weight
+        idf_weights[kw] = math.log((n_lines + 1.0) / (df + 1.0)) + 0.5
+
+    # Score every line using IDF-weighted hits (exact word boundary bonus + multi-keyword bonus)
+    scored_indices: list[tuple[float, int]] = []
+    for idx, low in enumerate(line_lows):
+        score = 0.0
+        matched_kws = 0
+        for kw in keywords:
+            w = idf_weights[kw]
+            if re.search(rf"\b{re.escape(kw)}\b", low):
+                score += w * 2.0
+                matched_kws += 1
+            elif len(kw) >= 4 and kw in low:
+                score += w * 1.1
+                matched_kws += 1
+        if matched_kws >= 2:
+            score *= 1.5
+        if score > 0:
+            scored_indices.append((score, idx))
 
     scored_indices.sort(key=lambda x: (-x[0], x[1]))
 
-    # Collect surrounding windows around the top matches (no overlapping duplicates)
+    # Keep surrounding lines around top matches (captures full table row + neighboring page context)
     picked_ranges: list[tuple[int, int]] = []
     total_chars = len(header_snippet)
     snippets: list[str] = [f"[Document Header]\n{header_snippet}"]
 
     for score, idx in scored_indices:
-        if score <= 0:
-            break
         start = max(0, idx - 3)
-        end = min(len(lines), idx + 5)
+        end = min(len(lines), idx + 6)
         if any(not (end < ps or start > pe) for ps, pe in picked_ranges):
             continue
         block = "\n".join(lines[start:end]).strip()
@@ -190,10 +204,9 @@ def _retrieve_relevant_note_excerpts(source_notes_text: str, question: str, max_
         picked_ranges.append((start, end))
         snippets.append(f"[Matched Section around line {idx + 1}]\n{block}")
         total_chars += len(block) + 20
-        if len(snippets) >= 12:
+        if len(snippets) >= 14:
             break
 
-    # If no specific keyword matched anywhere, fall back to opening excerpt
     if len(snippets) == 1:
         return text[:max_chars]
 

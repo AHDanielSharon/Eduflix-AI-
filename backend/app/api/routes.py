@@ -613,7 +613,7 @@ def _execute_turbo_live_plan(
             topic=topic,
             title=plan.get("lesson_title", topic),
             summary=plan.get("summary", ""),
-            source_notes_text=(source_notes_text or "")[:120000],
+            source_notes_text=(source_notes_text or "")[:500000],
             difficulty_range=plan.get("difficulty_range", "Beginner to Advanced"),
             video_language=lang_code,
             total_duration_seconds=sequenced["total_duration_seconds"],
