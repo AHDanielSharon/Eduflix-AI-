@@ -453,19 +453,25 @@ def _execute_turbo_live_plan(
     raw_by_subtopic: dict[str, list[dict[str, Any]]] = {}
 
     def _search_one(sub: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
-        res = discover_sources_for_subtopic(
-            subtopic_title=sub["title"],
-            search_query=sub.get("search_query", f"{topic} {sub['title']} explained"),
-            max_results=3,
-            language=lang_code,
-        )
-        return sub["title"], res["videos"]
+        try:
+            res = discover_sources_for_subtopic(
+                subtopic_title=sub["title"],
+                search_query=sub.get("search_query", f"{topic} {sub['title']} explained"),
+                max_results=3,
+                language=lang_code,
+            )
+            return sub["title"], res["videos"]
+        except Exception:
+            return sub["title"], []
 
     with ThreadPoolExecutor(max_workers=min(8, max(2, len(subtopics)))) as pool:
         futures = [pool.submit(_search_one, sub) for sub in subtopics]
         for fut in as_completed(futures):
-            sub_title, vids = fut.result()
-            raw_by_subtopic[sub_title] = vids
+            try:
+                sub_title, vids = fut.result()
+                raw_by_subtopic[sub_title] = vids
+            except Exception:
+                pass
 
     total_found = sum(len(v) for v in raw_by_subtopic.values())
     _update_job(

@@ -19,7 +19,7 @@ YOUTUBE_API_BASE = "https://www.googleapis.com/youtube/v3"
 
 # Shared persistent HTTP client with connection pooling (avoids slow TLS handshakes per call)
 _HTTP_CLIENT = httpx.Client(
-    timeout=httpx.Timeout(connect=6.0, read=10.0, write=6.0, pool=6.0),
+    timeout=httpx.Timeout(connect=4.0, read=6.0, write=4.0, pool=4.0),
     limits=httpx.Limits(max_keepalive_connections=12, max_connections=20),
 )
 
