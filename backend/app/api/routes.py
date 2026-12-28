@@ -7,7 +7,9 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from typing import Literal
+from pydantic import BaseModel, Field
+from fastapi import Response, APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from sqlalchemy import desc
 from sqlalchemy.orm import Session
 
@@ -620,7 +622,7 @@ def _execute_turbo_live_plan(
             topic=topic,
             title=plan.get("lesson_title", topic),
             summary=plan.get("summary", ""),
-            source_notes_text=(source_notes_text or "")[:500000],
+            source_notes_text=source_notes_text or "",
             difficulty_range=plan.get("difficulty_range", "Beginner to Advanced"),
             video_language=lang_code,
             total_duration_seconds=sequenced["total_duration_seconds"],
@@ -700,13 +702,16 @@ def _run_notes_pipeline_job(
 ) -> None:
     settings = get_settings()
     lang_code = normalize_lang_code(language)
-    extracted_text = notes_meta["text"]
-    unit_count = int(notes_meta.get("unit_count", 1))
-    unit_label = notes_meta.get("unit_label", "page")
-    char_count = int(notes_meta.get("char_count", len(extracted_text)))
-    est_chapters = compute_target_chapters(char_count, unit_count)
-
     try:
+        if "pdf_bytes" in notes_meta:
+            _update_job(job_id, stage="reading_pdf", stage_label="Reading text, scans and diagrams",
+                        progress_pct=10, log_message="Reading all PDF pages, including visual material.")
+            notes_meta = extract_notes_with_metadata(filename, notes_meta["pdf_bytes"])
+        extracted_text = notes_meta["text"]
+        unit_count = notes_meta["unit_count"]
+        unit_label = notes_meta["unit_label"]
+        char_count = notes_meta["char_count"]
+        est_chapters = compute_target_chapters(char_count, unit_count)
         if not (settings.has_gemini and settings.has_youtube):
             payload = build_demo_lesson_payload(f"Notes: {filename}")
             db = SessionLocal()
@@ -902,13 +907,18 @@ async def api_generate_from_notes(
     enforce_rate_limit(request, "generate_from_notes", max_requests=6, window_seconds=60)
     raw_bytes = await file.read()
     filename = file.filename or "uploaded_notes"
-    try:
-        notes_meta = extract_notes_with_metadata(filename, raw_bytes)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+    if filename.lower().endswith(".pdf"):
+        from app.modules.notes_parser import MAX_FILE_SIZE_BYTES
+        if not raw_bytes or len(raw_bytes) > MAX_FILE_SIZE_BYTES:
+            raise HTTPException(status_code=400, detail="Upload a nonempty PDF up to 35 MB.")
+        notes_meta = {"pdf_bytes": raw_bytes}
+    else:
+        try:
+            notes_meta = extract_notes_with_metadata(filename, raw_bytes)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
     lang_code = normalize_lang_code(language)
-    est_chapters = compute_target_chapters(notes_meta["char_count"], notes_meta["unit_count"])
     job = PipelineJob(
         topic=f"Notes: {filename}",
         mode="live" if (get_settings().has_gemini and get_settings().has_youtube) else "demo",
@@ -921,11 +931,7 @@ async def api_generate_from_notes(
             {
                 "timestamp": datetime.now(timezone.utc).isoformat(),
                 "stage": "queued",
-                "message": (
-                    f"Extracted {notes_meta['char_count']:,} chars across "
-                    f"{notes_meta['unit_count']} {notes_meta['unit_label']}(s) from '{filename}'. "
-                    f"Planned ~{est_chapters} chapters (videos: {get_language_name(lang_code)})."
-                ),
+                "message": f"Preparing {filename} for {get_language_name(lang_code)} lessons.",
             }
         ],
     )
@@ -1472,6 +1478,7 @@ def api_generate_revision_video(
     lesson_id: str,
     request: Request,
     fallback: dict[str, Any] | None = None,
+    section: int | None = None,
     db: Session = Depends(get_db),
 ):
     enforce_rate_limit(request, "generate_revision_video", max_requests=6, window_seconds=60)
@@ -1491,10 +1498,29 @@ def api_generate_revision_video(
     else:
         raise HTTPException(status_code=404, detail="Lesson not found.")
 
-    return generate_revision_video_storyboard(
-        topic=topic,
-        lesson_summary=summary,
-        segments=seg_dicts,
-        source_notes_text=source_notes,
-        is_demo=is_demo,
-    )
+    try:
+        return generate_revision_video_storyboard(
+            topic=topic, lesson_summary=summary, segments=seg_dicts,
+            source_notes_text=source_notes, is_demo=is_demo, section=section,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+class NarrationRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=2400)
+    voice: Literal["Kore", "Charon", "Sulafat"] = "Kore"
+
+
+@router.post("/revision-video/narrate")
+def api_narrate(body: NarrationRequest, request: Request):
+    from app.modules.lesson_media import narrate
+
+    enforce_rate_limit(request, "narration", max_requests=30, window_seconds=60)
+    try:
+        audio = narrate(body.text, body.voice)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=(
+            "Could not generate the voice. Check Gemini TTS access or quota and retry."
+        )) from exc
+    return Response(audio, media_type="audio/wav", headers={"Cache-Control": "no-store"})

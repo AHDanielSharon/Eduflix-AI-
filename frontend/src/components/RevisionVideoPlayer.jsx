@@ -25,22 +25,6 @@ import { formatTime } from '../utils/format'
 
 const SPEEDS = [0.75, 1, 1.25, 1.5, 2]
 
-function pickBestEnglishVoice() {
-  if (typeof window === 'undefined' || !window.speechSynthesis) return null
-  const voices = window.speechSynthesis.getVoices() || []
-  const preferred = [
-    (v) => v.lang.startsWith('en') && /natural|google|microsoft|aria|samantha|daniel/i.test(v.name),
-    (v) => v.lang === 'en-IN',
-    (v) => v.lang === 'en-US' || v.lang === 'en-GB',
-    (v) => v.lang.startsWith('en'),
-  ]
-  for (const fn of preferred) {
-    const match = voices.find(fn)
-    if (match) return match
-  }
-  return voices[0] || null
-}
-
 function sceneIcon(type) {
   switch (type) {
     case 'table':
@@ -71,99 +55,169 @@ export default function RevisionVideoPlayer({ lessonId, lessonContext = null, to
   const [revealAnswer, setRevealAnswer] = useState(false)
   const [sceneElapsed, setSceneElapsed] = useState(0)
 
+  const [progress, setProgress] = useState('')
+  const [voiceId, setVoiceId] = useState('Kore')
+  const [audioStatus, setAudioStatus] = useState('')
+  const [audioError, setAudioError] = useState('')
+  const [restart, setRestart] = useState(0)
+  const parts = useRef([])
+  const cancelled = useRef(false)
   const stageRef = useRef(null)
-  const timerRef = useRef(null)
-
+  const context = useRef(null)
+  const cache = useRef(new Map())
+  const position = useRef(0)
   const scenes = storyboard?.scenes || []
   const scene = scenes[sceneIdx]
-  const sceneDuration = Math.max(4, (scene?.duration_seconds || 12) / speed)
+  const [sceneDuration, setSceneDuration] = useState(1)
 
-  const stopSpeech = () => {
-    try {
-      window.speechSynthesis?.cancel()
-    } catch {
-      // ignore
+  useEffect(() => {
+    cancelled.current = false
+    return () => {
+      cancelled.current = true
+      context.current?.close()
+      context.current = null
+      cache.current.clear()
     }
-    if (timerRef.current) {
-      clearInterval(timerRef.current)
-      timerRef.current = null
+  }, [])
+
+  const play = () => {
+    if (!muted) {
+      try {
+        context.current ||= new AudioContext()
+        context.current.resume().catch(() => {
+          setAudioError('Audio is blocked. Allow sound and press Play again.')
+          setPlaying(false)
+        })
+      } catch {
+        setAudioError('Audio playback is unavailable on this device.')
+        return
+      }
     }
+    setPlaying(true)
   }
 
   useEffect(() => {
-    return () => stopSpeech()
-  }, [])
-
-  // Handle playback & voice narration synced to active scene
-  useEffect(() => {
-    stopSpeech()
+    position.current = 0
     setSceneElapsed(0)
     setRevealAnswer(false)
+    setAudioError('')
+    setSceneDuration(scene?.duration_seconds || 1)
+  }, [scene, voiceId, muted, restart])
 
+  useEffect(() => {
+    setAudioStatus('')
     if (!playing || !scene) return
-
-    const startedAt = Date.now()
-    let advanced = false
-
-    const goNext = () => {
-      if (advanced) return
-      advanced = true
-      if (sceneIdx < scenes.length - 1) {
-        setSceneIdx((i) => i + 1)
-      } else {
-        setPlaying(false)
+    let active = true
+    let timer
+    const nodes = []
+    const ctx = context.current
+    const recall = scene.scene_type === 'flashcard'
+    const next = () => {
+      if (!active) return
+      clearInterval(timer)
+      position.current = 0
+      if (sceneIdx + 1 < scenes.length) setSceneIdx(sceneIdx + 1)
+      else setPlaying(false)
+    }
+    const clock = (now, duration, revealAt) => {
+      const start = now()
+      const offset = position.current
+      setSceneDuration(duration)
+      timer = setInterval(() => {
+        position.current = offset + (now() - start) * speed
+        setSceneElapsed(Math.min(position.current, duration))
+        if (recall && position.current >= revealAt) setRevealAnswer(true)
+        if (position.current >= duration) next()
+      }, 100)
+    }
+    const load = (text) => {
+      const key = voiceId + ':' + text
+      const clips = cache.current
+      if (!clips.has(key)) {
+        if (clips.size >= 10) clips.delete(clips.keys().next().value)
+        clips.set(key, api.narrate(text, voiceId)
+          .then(bytes => ctx.decodeAudioData(bytes))
+          .catch(err => { clips.delete(key); throw err }))
+      }
+      return clips.get(key)
+    }
+    const start = async () => {
+      setAudioError('')
+      if (muted) {
+        clock(() => performance.now() / 1000, scene.duration_seconds, scene.duration_seconds / 2)
+        return
+      }
+      setAudioStatus('Preparing narration...')
+      const [speech, answer] = await Promise.all([
+        load(scene.narration), recall ? load(scene.answer) : null,
+      ])
+      if (!active) return
+      setAudioStatus('')
+      const revealAt = speech.duration + 4
+      const duration = answer ? revealAt + answer.duration : speech.duration
+      const schedule = (buffer, at) => {
+        const skip = position.current - at
+        if (skip >= buffer.duration) return
+        const node = ctx.createBufferSource()
+        node.buffer = buffer
+        node.playbackRate.value = speed
+        node.connect(ctx.destination)
+        node.start(ctx.currentTime + Math.max(0, -skip) / speed, Math.max(0, skip))
+        nodes.push(node)
+      }
+      schedule(speech, 0)
+      if (answer) schedule(answer, revealAt)
+      clock(() => ctx.currentTime, duration, revealAt)
+      const following = scenes[sceneIdx + 1]
+      if (following) {
+        load(following.narration).catch(() => {})
+        if (following.answer) load(following.answer).catch(() => {})
       }
     }
-
-    // Visual elapsed progress + flashcard auto-reveal halfway through
-    timerRef.current = setInterval(() => {
-      const elapsed = (Date.now() - startedAt) / 1000
-      setSceneElapsed(Math.min(sceneDuration, elapsed))
-      if (scene.scene_type === 'flashcard' && elapsed >= sceneDuration * 0.45) {
-        setRevealAnswer(true)
-      }
-      // If muted or no speech engine, advance smoothly on timer
-      if ((muted || !window.speechSynthesis) && elapsed >= sceneDuration) {
-        goNext()
-      }
-    }, 200)
-
-    if (!muted && typeof window !== 'undefined' && window.speechSynthesis && scene.narration) {
-      try {
-        const utter = new SpeechSynthesisUtterance(scene.narration)
-        const voice = pickBestEnglishVoice()
-        if (voice) utter.voice = voice
-        utter.rate = Math.min(2, Math.max(0.75, speed))
-        utter.pitch = 1
-        utter.onend = () => {
-          setRevealAnswer(true)
-          setTimeout(goNext, 700)
-        }
-        utter.onerror = () => {
-          // Fallback to timer if browser blocks speech
-        }
-        window.speechSynthesis.speak(utter)
-      } catch {
-        // fallback handled by timer
-      }
+    start().catch(err => {
+      if (!active) return
+      setAudioError(err.message)
+      setPlaying(false)
+    })
+    return () => {
+      active = false
+      clearInterval(timer)
+      nodes.forEach(node => node.stop())
     }
-
-    return () => stopSpeech()
-  }, [playing, sceneIdx, muted, speed, scene?.index])
+  }, [playing, sceneIdx, muted, speed, scene, voiceId, restart])
 
   const handleGenerate = async () => {
-    stopSpeech()
     setPlaying(false)
     setGenerating(true)
     setError('')
     try {
-      const data = await api.generateRevisionVideo(lessonId, lessonContext)
-      setStoryboard(data)
+      const saved = parts.current
+      const count = () => saved[0]?.section_count || 1
+      while (saved.length < count()) {
+        setProgress(saved.length ? 'Teaching section ' + (saved.length + 1) + ' of ' + count() : 'Reading your material...')
+        // Keep requests within the six-per-minute generation limit.
+        if (saved.length >= 6) {
+          const wait = saved[saved.length - 6].started + 61000 - Date.now()
+          if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait))
+        }
+        if (cancelled.current) return
+        const started = Date.now()
+        const data = await api.generateRevisionVideo(lessonId, lessonContext, saved.length)
+        if (cancelled.current) return
+        saved.push({ ...data, started })
+      }
+      const all = saved.flatMap(part => part.scenes)
+      setStoryboard({
+        ...saved[0],
+        scenes: all.map((sc, i) => ({ ...sc, index: i + 1 })),
+        total_duration_seconds: saved.reduce((sum, part) => sum + part.total_duration_seconds, 0),
+      })
+      parts.current = []
       setSceneIdx(0)
       setRevealAnswer(false)
       setSceneElapsed(0)
     } catch (err) {
-      setError(err.message)
+      setError('Section ' + (parts.current.length + 1) + ' failed. ' + err.message)
     } finally {
       setGenerating(false)
     }
@@ -251,13 +305,16 @@ export default function RevisionVideoPlayer({ lessonId, lessonContext = null, to
           <Sparkles className="h-8 w-8" />
         </div>
         <h3 className="text-2xl font-extrabold text-white">
-          AI Last-Minute Revision Video
+          Guided revision video
         </h3>
         <p className="mx-auto mt-2 max-w-xl text-sm leading-relaxed text-slate-300">
-          Generate a complete, voice-narrated animated revision video covering your entire lesson and uploaded PDF — complete with definitions, flow diagrams, comparison tables, formulas, flashcards, and exam traps.
+          Work through your notes one concept at a time. Hear why each idea works,
+          follow a worked example, then try a question before the answer appears.
+          New PDF uploads include visual reading for scans and diagrams.
+          Longer uploads take more time.
         </p>
         <div className="mx-auto mt-5 flex max-w-lg flex-wrap items-center justify-center gap-2 text-[11px] text-emerald-200">
-          {['Definitions', 'Flow Diagrams', 'Comparison Tables', 'Flashcards', 'Voice Narration', 'Subtitles'].map(
+          {['Worked examples', 'Memory cues', 'Practice tasks', 'Recall checks', 'Narration'].map(
             (chip) => (
               <span
                 key={chip}
@@ -277,12 +334,12 @@ export default function RevisionVideoPlayer({ lessonId, lessonContext = null, to
           {generating ? (
             <>
               <Loader2 className="h-4 w-4 animate-spin" />
-              Building Your Revision Video...
+              {progress}
             </>
           ) : (
             <>
               <Play className="h-4 w-4 fill-current" />
-              Generate AI Revision Video
+              {error ? 'Retry section' : 'Generate revision video'}
             </>
           )}
         </button>
@@ -318,19 +375,44 @@ export default function RevisionVideoPlayer({ lessonId, lessonContext = null, to
             className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-black/30 px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-white/10 disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${generating ? 'animate-spin' : ''}`} />
-            Regenerate
+            {generating ? progress : error ? "Retry section" : "Regenerate"}
           </button>
         </div>
       </div>
 
-      {/* Cinematic 16:9 Animated Video Stage */}
+      {error && <p role="alert" className="text-rose-300">{error}</p>}
+      <div className="flex flex-wrap gap-3 text-sm text-slate-200">
+        {!storyboard.is_demo && (
+          <label className="flex min-w-0 flex-1 items-center gap-2">
+            Topic
+            <select className="min-w-0 flex-1 rounded-xl bg-slate-900 p-2"
+              value={scenes.findLastIndex((sc, i) => i <= sceneIdx && sc.scene_type === 'concepts')}
+              onChange={e => setSceneIdx(Number(e.target.value))}>
+              {scenes.map((sc, i) => sc.scene_type === 'concepts' && (
+                <option key={i} value={i}>{sc.title}</option>
+              ))}
+            </select>
+          </label>
+        )}
+        <label className="flex min-w-0 items-center gap-2">
+          Voice
+          <select className="rounded-xl bg-slate-900 p-2"
+            value={voiceId} onChange={e => setVoiceId(e.target.value)}>
+            <option>Kore</option>
+            <option>Charon</option>
+            <option>Sulafat</option>
+          </select>
+        </label>
+      </div>
+
+      {/* Animated video stage */}
       <div ref={stageRef} className="glass-card overflow-hidden rounded-3xl border border-white/20">
-        <div className="relative flex min-h-[420px] flex-col justify-between bg-gradient-to-br from-[#071821]/95 via-[#09202a]/92 to-[#06141a]/95 p-6 sm:aspect-video sm:p-10">
+        <div className="relative flex min-h-[420px] flex-col justify-between bg-gradient-to-br from-[#071821]/95 via-[#09202a]/92 to-[#06141a]/95 p-6 sm:p-10">
           {/* Scene Header Pill */}
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/40 bg-emerald-500/15 px-3 py-1 text-[11px] font-bold uppercase tracking-wider text-emerald-200">
               <SceneIcon className="h-3.5 w-3.5" />
-              {scene?.scene_type?.replace('_', ' ')}
+              {scene?.subtitle || scene?.scene_type?.replace('_', ' ')}
             </span>
             <span className="font-mono text-xs text-slate-300">
               Scene {sceneIdx + 1} / {scenes.length}
@@ -342,7 +424,7 @@ export default function RevisionVideoPlayer({ lessonId, lessonContext = null, to
             <h2 className="text-2xl font-extrabold tracking-tight text-white sm:text-4xl">
               {scene?.title}
             </h2>
-            {scene?.subtitle && (
+            {storyboard.is_demo && scene?.subtitle && (
               <p className="mt-1.5 text-sm font-medium text-emerald-300 sm:text-base">
                 {scene.subtitle}
               </p>
@@ -459,7 +541,9 @@ export default function RevisionVideoPlayer({ lessonId, lessonContext = null, to
 
           {/* Live Narration Subtitle Bar */}
           <div className="mt-2 rounded-xl border border-white/10 bg-black/65 px-4 py-2.5 text-center text-xs leading-relaxed text-slate-100 backdrop-blur-md sm:text-sm">
-            {scene?.narration}
+            {revealAnswer && scene?.answer ? scene.answer : scene?.narration}
+            {audioStatus && <p role="status" className="text-emerald-300">{audioStatus}</p>}
+            {audioError && <p role="alert" className="text-rose-300">{audioError} Press Play to retry.</p>}
           </div>
         </div>
 
@@ -482,7 +566,7 @@ export default function RevisionVideoPlayer({ lessonId, lessonContext = null, to
                 <SkipBack className="h-4 w-4" />
               </button>
               <button
-                onClick={() => setPlaying((p) => !p)}
+                onClick={() => playing ? setPlaying(false) : play()}
                 className="neon-btn inline-flex items-center gap-2 rounded-xl px-5 py-2 text-xs font-bold text-white"
               >
                 {playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4 fill-current" />}
@@ -498,7 +582,8 @@ export default function RevisionVideoPlayer({ lessonId, lessonContext = null, to
               <button
                 onClick={() => {
                   setSceneIdx(0)
-                  setPlaying(true)
+                  setRestart(i => i + 1)
+                  play()
                 }}
                 className="rounded-xl border border-white/15 bg-black/30 p-2 text-slate-300 hover:bg-white/10"
                 title="Restart video"
@@ -506,7 +591,13 @@ export default function RevisionVideoPlayer({ lessonId, lessonContext = null, to
                 <RotateCcw className="h-4 w-4" />
               </button>
               <button
-                onClick={() => setMuted((m) => !m)}
+                onClick={() => {
+                  if (muted && playing) {
+                    context.current ||= new AudioContext()
+                    context.current.resume()
+                  }
+                  setMuted(!muted)
+                }}
                 className="rounded-xl border border-white/15 bg-black/30 p-2 text-slate-300 hover:bg-white/10"
                 title={muted ? 'Unmute narration' : 'Mute narration'}
               >
@@ -553,7 +644,7 @@ export default function RevisionVideoPlayer({ lessonId, lessonContext = null, to
             }`}
           >
             <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">
-              {i + 1}. {sc.scene_type.replace('_', ' ')}
+              {i + 1}. {sc.subtitle || sc.scene_type.replace('_', ' ')}
             </p>
             <p className="mt-0.5 line-clamp-1 text-xs font-semibold">{sc.title}</p>
           </button>

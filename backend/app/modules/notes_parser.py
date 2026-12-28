@@ -13,7 +13,6 @@ from app.modules.language_utils import get_language_name, normalize_lang_code
 
 SUPPORTED_EXTENSIONS = {".pdf", ".pptx", ".ppt", ".docx", ".doc", ".txt", ".md"}
 MAX_FILE_SIZE_BYTES = 35 * 1024 * 1024  # 35 MB
-MAX_PDF_PAGES = 120
 CHUNK_CHAR_SIZE = 28000
 MAX_TOTAL_CHAPTERS = 12
 
@@ -40,21 +39,53 @@ def extract_notes_with_metadata(filename: str, raw_bytes: bytes) -> dict[str, An
 
         reader = PdfReader(io.BytesIO(raw_bytes))
         total_pages = len(reader.pages)
-        pages_to_read = min(total_pages, MAX_PDF_PAGES)
-        pages: list[str] = []
-        for idx in range(pages_to_read):
-            # Fast standard extraction (10x faster than layout mode on large PDFs with diagrams!)
-            txt = (reader.pages[idx].extract_text() or "").strip()
-            if txt:
-                clean_lines = [re.sub(r"\s+", " ", ln).strip() for ln in txt.splitlines() if ln.strip()]
-                pages.append(f"[Page {idx + 1}]\n" + "\n".join(clean_lines))
-        text = "\n\n".join(pages)
-        if not text.strip():
-            raise ValueError(
-                "Could not extract text from this PDF (it may be a scanned image PDF)."
-            )
+        from app.modules.lesson_media import read_visual_pages
+
+        pages = [""] * total_pages
+        visual = []
+
+        def transcribe(indices):
+            try:
+                texts = read_visual_pages([reader.pages[i] for i in indices])
+            except Exception as exc:
+                if len(indices) > 1 and isinstance(exc, (ValueError, KeyError)):
+                    mid = len(indices) // 2
+                    transcribe(indices[:mid])
+                    transcribe(indices[mid:])
+                    return
+                numbers = ", ".join(str(i + 1) for i in indices)
+                raise ValueError(
+                    f"Could not read PDF page(s) {numbers}. Check image clarity "
+                    "and Gemini access, then retry."
+                ) from exc
+            for i, txt in zip(indices, texts):
+                if txt.strip():
+                    pages[i] = txt.strip()
+
+        for idx, page in enumerate(reader.pages):
+            try:
+                txt = (page.extract_text() or "").strip()
+                pages[idx] = "\n".join(re.sub(r"\s+", " ", line).strip()
+                                       for line in txt.splitlines() if line.strip())
+                # PDF paint operators cover embedded images, forms and vector diagrams.
+                content = page.get_contents()
+                visual_content = content is not None and re.search(
+                    rb"(?:^|\s)(?:Do|BI|S|s|f\*?|B\*?|b\*?|sh)(?=\s|$)", content.get_data()
+                )
+                if visual_content or (not txt and content is not None and content.get_data().strip()):
+                    visual.append(idx)
+            except Exception:
+                visual.append(idx)
+            if len(visual) == 5:
+                transcribe(visual)
+                visual.clear()
+        if visual:
+            transcribe(visual)
+        text = "\n\n".join(f"[Page {i}]\n{txt}" for i, txt in enumerate(pages, 1) if txt)
+        if not text:
+            raise ValueError("No readable content found in this PDF.")
         unit_label = "page"
-        unit_count = pages_to_read
+        unit_count = total_pages
 
     elif ext == ".pptx":
         from pptx import Presentation

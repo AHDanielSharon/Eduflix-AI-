@@ -15,7 +15,7 @@
       "entrypoint": "app.main:app",
       "functions": {
         "**": {
-          "maxDuration": 60
+          "maxDuration": 300
         }
       }
     }

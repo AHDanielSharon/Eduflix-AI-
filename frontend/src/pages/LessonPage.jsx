@@ -402,6 +402,7 @@ export default function LessonPage({ lesson: initialLesson, onGoHome }) {
 
       {activeTab === 'revision' && (
         <RevisionVideoPlayer
+          key={lesson.id}
           lessonId={lesson.id}
           lessonContext={fallbackLessonContext}
           topic={lesson.topic}

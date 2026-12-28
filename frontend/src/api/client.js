@@ -104,8 +104,20 @@ export const api = {
     }),
   deleteFlashcard: (lessonId, cardId) =>
     request(`/lessons/${lessonId}/flashcards/${cardId}`, { method: 'DELETE' }),
-  generateRevisionVideo: (lessonId, fallback = null) =>
-    request(`/lessons/${lessonId}/revision-video/generate`, {
+  async narrate(text, voice) {
+    const response = await fetch(API_BASE + '/revision-video/narrate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, voice }),
+    })
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}))
+      throw new Error(typeof body.detail === 'string' ? body.detail : 'Voice generation failed. Please retry.')
+    }
+    return response.arrayBuffer()
+  },
+  generateRevisionVideo: (lessonId, fallback = null, section = 0) =>
+    request(`/lessons/${lessonId}/revision-video/generate?section=${section}`, {
       method: 'POST',
       body: JSON.stringify(fallback || {}),
     }),
