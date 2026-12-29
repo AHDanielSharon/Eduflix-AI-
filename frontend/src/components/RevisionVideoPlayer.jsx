@@ -45,8 +45,20 @@ function sceneIcon(type) {
   }
 }
 
-export default function RevisionVideoPlayer({ visible = true, autoTeach, firstSection, lessonId, lessonContext = null, topic = '' }) {
-  const [storyboard, setStoryboard] = useState(null)
+export default function RevisionVideoPlayer({ visible = true, autoTeach, firstSection, firstTopic, lessonId, lessonContext = null, topic = '' }) {
+  const [opening] = useState(() => {
+    if (!autoTeach || !firstTopic?.description) return null
+    const narration = firstTopic.description.trim()
+    return {
+      index: 1, scene_type: 'concepts', title: firstTopic.title, subtitle: 'Start here',
+      narration, bullets: firstTopic.key_concepts || [],
+      duration_seconds: Math.max(7, Math.ceil(narration.split(/\s+/).length / 2.25)),
+    }
+  })
+  const [storyboard, setStoryboard] = useState(() => opening ? {
+    title: topic, scenes: [opening], total_duration_seconds: opening.duration_seconds,
+  } : null)
+  const openingAudio = useRef(null)
   const [generating, setGenerating] = useState(false)
   const [error, setError] = useState('')
   const [sceneIdx, setSceneIdx] = useState(0)
@@ -71,6 +83,16 @@ export default function RevisionVideoPlayer({ visible = true, autoTeach, firstSe
   const scenes = storyboard?.scenes || []
   const scene = scenes[sceneIdx]
   const [sceneDuration, setSceneDuration] = useState(1)
+  const latestScenes = useRef(scenes)
+  latestScenes.current = scenes
+
+  useEffect(() => {
+    if (!opening) return
+    const timer = setTimeout(() => {
+      openingAudio.current = api.narrate(opening.narration, 'Kore').catch(() => null)
+    }, 0)
+    return () => clearTimeout(timer)
+  }, [opening])
 
   useEffect(() => {
     cancelled.current = false
@@ -118,7 +140,7 @@ export default function RevisionVideoPlayer({ visible = true, autoTeach, firstSe
       if (!active) return
       clearInterval(timer)
       position.current = 0
-      if (sceneIdx + 1 < scenes.length) setSceneIdx(sceneIdx + 1)
+      if (sceneIdx + 1 < latestScenes.current.length) setSceneIdx(sceneIdx + 1)
       else setPlaying(false)
     }
     const clock = (now, duration, revealAt) => {
@@ -137,7 +159,10 @@ export default function RevisionVideoPlayer({ visible = true, autoTeach, firstSe
       const clips = cache.current
       if (!clips.has(key)) {
         if (clips.size >= 10) clips.delete(clips.keys().next().value)
-        clips.set(key, api.narrate(text, voiceId)
+        const prepared = voiceId === 'Kore' && text === opening?.narration && openingAudio.current
+        const bytes = prepared ? prepared.then(data => data || api.narrate(text, voiceId)) : api.narrate(text, voiceId)
+        if (prepared) openingAudio.current = null
+        clips.set(key, bytes
           .then(bytes => ctx.decodeAudioData(bytes))
           .catch(err => { clips.delete(key); throw err }))
       }
@@ -189,7 +214,7 @@ export default function RevisionVideoPlayer({ visible = true, autoTeach, firstSe
   }, [playing, sceneIdx, muted, speed, scene, voiceId, restart])
 
   const handleGenerate = async () => {
-    setPlaying(false)
+    if (!opening || storyboard?.scenes.length > 1) setPlaying(false)
     setGenerating(true)
     setError('')
     try {
@@ -209,7 +234,7 @@ export default function RevisionVideoPlayer({ visible = true, autoTeach, firstSe
         if (!includeGaps && end <= published) return
         const visibleParts = includeGaps ? complete : parts.slice(0, end)
         if (!visibleParts.length) return
-        let offset = 0
+        let offset = opening ? 1 : 0
         const ordered = visibleParts.flatMap(part => {
           if (part.scenes[0].index !== offset + 1) {
             part.scenes = part.scenes.map((scene, i) => ({ ...scene, index: offset + i + 1 }))
@@ -218,10 +243,10 @@ export default function RevisionVideoPlayer({ visible = true, autoTeach, firstSe
           return part.scenes
         })
         setStoryboard({
-          ...parts[0], scenes: ordered,
-          total_duration_seconds: visibleParts.reduce((sum, part) => sum + part.total_duration_seconds, 0),
+          ...parts[0], scenes: opening ? [opening, ...ordered] : ordered,
+          total_duration_seconds: (opening?.duration_seconds || 0) + visibleParts.reduce((sum, part) => sum + part.total_duration_seconds, 0),
         })
-        if (!published) {
+        if (!published && !opening) {
           setSceneIdx(0)
           setSceneElapsed(0)
           setRevealAnswer(false)

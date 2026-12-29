@@ -412,6 +412,7 @@ export default function LessonPage({ lesson: initialLesson, onGoHome }) {
           visible={activeTab === 'revision'}
           autoTeach={initialLesson.autoTeach}
           firstSection={initialLesson.firstSection}
+          firstTopic={initialLesson.subtopics?.[0]}
           key={lesson.id}
           lessonId={lesson.id}
           lessonContext={fallbackLessonContext}

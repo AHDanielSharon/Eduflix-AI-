@@ -254,6 +254,9 @@ RULES:
 2. Cover this section thoroughly so the student does not miss exam questions from these pages/slides.
 3. Keep ALL output text (lesson_title, summary, subtopic titles, descriptions, key_concepts) in clear ENGLISH ONLY.
 4. Anchor every search_query tightly to the exact concepts in this section. {query_hint}
+5. For the first topic, make description a 35-50 word spoken teaching introduction.
+Start with a concrete everyday example, explain the underlying idea and why it matters.
+No greetings, labels, markdown or overview. For later topics give one concise explanation.
 
 Return ONLY valid JSON:
 {{
@@ -262,7 +265,7 @@ Return ONLY valid JSON:
   "subtopics": [
     {{
       "title": "Exact topic from this section (English)",
-      "description": "1 concise sentence in English",
+      "description": "Spoken explanation in plain English",
       "difficulty": "beginner | intermediate | advanced",
       "search_query": "3-6 subject-specific search words for a lecture on this topic",
       "key_concepts": ["term 1", "term 2", "term 3"]
