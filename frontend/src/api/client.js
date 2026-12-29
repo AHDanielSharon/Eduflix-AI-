@@ -1,3 +1,4 @@
+import { prepareNotes } from './readNotes'
 const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '') + '/api'
 
 async function request(path, options = {}) {
@@ -21,6 +22,24 @@ async function request(path, options = {}) {
   return res.json()
 }
 
+async function upload(path, body) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let response
+    try {
+      response = await fetch(API_BASE + path, { method: 'POST', body })
+    } catch {
+      if (!attempt) continue
+      throw new Error('The upload connection was interrupted. Check your connection and retry.')
+    }
+    const data = await response.json().catch(() => null)
+    if (response.ok && data) return data
+    if (!attempt && [502, 503, 504].includes(response.status)) continue
+    const error = new Error(data?.detail || 'Upload failed (' + response.status + '). Please retry.')
+    error.status = response.status
+    throw error
+  }
+}
+
 export const api = {
   getConfigStatus: () => request('/config/status'),
   analyseTopic: (topic, useDemo = false) =>
@@ -33,25 +52,30 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ topic, mode, language }),
     }),
-  generateFromNotes: async (file, language = 'en') => {
-    const formData = new FormData()
-    formData.append('file', file)
-    formData.append('language', language)
-    const res = await fetch(`${API_BASE}/lessons/generate-from-notes`, {
-      method: 'POST',
-      body: formData,
-    })
-    if (!res.ok) {
-      let detail = `Upload failed (${res.status})`
-      try {
-        const data = await res.json()
-        detail = data.detail || data.message || detail
-      } catch {
-        // ignore
-      }
-      throw new Error(detail)
+  generateFromNotes: async (input, language = 'en', update = () => {}) => {
+    const read = async images => {
+      const body = new FormData()
+      images.forEach(image => body.append('files', image, 'page.jpg'))
+      return upload('/notes/read-images', body)
     }
-    return res.json()
+    const file = await prepareNotes(input, read, update)
+    if (file.size > 4000000) throw new Error('The extracted document exceeds 4 MB. Split it into smaller chapters.')
+    update('Identifying topics and finding YouTube videos...', 60)
+    const body = new FormData()
+    body.append('file', file)
+    body.append('language', language)
+    // Start the first teaching section while YouTube discovery runs.
+    let firstSection
+    if (/\.(txt|md)$/i.test(file.name)) {
+      const source = (await file.text()).trim()
+      if (source) {
+        firstSection = api.generateRevisionVideo('pending-notes', {
+          topic: file.name.replace(/\.[^.]+$/, ''), source_notes_text: source,
+        }, 0).catch(() => null)
+      }
+    }
+    const job = await upload('/lessons/generate-from-notes', body)
+    return { ...job, firstSection }
   },
   getJob: (jobId) => request(`/jobs/${jobId}`),
   listLessons: () => request('/lessons'),

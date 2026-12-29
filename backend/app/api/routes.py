@@ -441,6 +441,8 @@ def _execute_turbo_live_plan(
     if source_note_warning:
         warnings.append(source_note_warning)
 
+    if "[Visual annotations unavailable on this page]" in source_notes_text:
+        warnings.append("Some diagrams could not be read. The lesson uses the printed text on those pages.")
     subtopics = plan.get("subtopics", [])
     if not subtopics:
         raise RuntimeError("No topics could be extracted to build a lesson.")
@@ -520,33 +522,40 @@ def _execute_turbo_live_plan(
                     best = ev
                     break
 
-        if not best:
-            # Broader fallback query so niche subtopics (e.g. "Reverse DNS and DNSSEC") never stay empty
-            fallback_terms = " ".join(sub_title.split()[:3])
-            fb_query = f"{fallback_terms} lecture tutorial" if lang_code == "en" else f"{fallback_terms} lecture in {lang_name}"
-            try:
-                fb_vids = discover_sources_for_subtopic(
-                    subtopic_title=sub_title,
-                    search_query=fb_query,
-                    max_results=4,
-                    language=lang_code,
-                )["videos"]
-                fb_ranked = instant_rank_candidates(
-                    topic=topic,
-                    subtopic_title=sub_title,
-                    subtopic_concepts=sub.get("key_concepts", []),
-                    candidates=fb_vids,
-                    already_selected_ids=used_video_ids,
-                    target_language=lang_code,
-                )
-                all_candidates.extend(fb_ranked)
-                for ev in fb_ranked:
-                    if ev["status"] != "rejected" and ev["score_total"] >= 52.0:
-                        best = ev
-                        break
-            except Exception:
-                pass
+        if best:
+            chosen_per_subtopic[sub_title] = best
+            used_video_ids.add(best["video_id"])
 
+    def broader_matches(sub):
+        sub_title = sub["title"]
+        fallback_terms = " ".join(sub_title.split()[:3])
+        fb_query = f"{fallback_terms} lecture tutorial" if lang_code == "en" else f"{fallback_terms} lecture in {lang_name}"
+        try:
+            fb_vids = discover_sources_for_subtopic(
+                subtopic_title=sub_title,
+                search_query=fb_query,
+                max_results=4,
+                language=lang_code,
+            )["videos"]
+            fb_ranked = instant_rank_candidates(
+                topic=topic,
+                subtopic_title=sub_title,
+                subtopic_concepts=sub.get("key_concepts", []),
+                candidates=fb_vids,
+                already_selected_ids=used_video_ids,
+                target_language=lang_code,
+            )
+            return fb_ranked
+        except Exception:
+            return []
+
+    missing = [sub for sub in subtopics if sub["title"] not in chosen_per_subtopic]
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        matches = list(pool.map(broader_matches, missing))
+    for sub, ranked in zip(missing, matches):
+        sub_title = sub["title"]
+        all_candidates.extend(ranked)
+        best = next((ev for ev in ranked if ev["status"] != "rejected" and ev["score_total"] >= 52), None)
         if best:
             chosen_per_subtopic[sub_title] = best
             used_video_ids.add(best["video_id"])
@@ -897,15 +906,39 @@ def api_generate_lesson(req: GenerateLessonRequest, request: Request, db: Sessio
     return job
 
 
+@router.post("/notes/read-images")
+def read_images(request: Request, files: list[UploadFile] = File(...)):
+    from google.genai import types
+    from app.modules.lesson_media import transcribe
+
+    enforce_rate_limit(request, "read_images", max_requests=45, window_seconds=60)
+    if not 1 <= len(files) <= 4:
+        raise HTTPException(400, "Send one to four pages at a time.")
+    parts = []
+    for file in files:
+        if file.content_type not in ("image/jpeg", "image/png", "image/webp"):
+            raise HTTPException(415, "Use JPEG, PNG or WebP photos.")
+        data = file.file.read(3500001)
+        if len(data) > 3500000:
+            raise HTTPException(413, "Reduce the photo size and retry.")
+        parts.append(types.Part.from_bytes(data=data, mime_type=file.content_type))
+    try:
+        return {"pages": transcribe(parts, len(parts))}
+    except ValueError as exc:
+        raise HTTPException(422, "Could not read the handwriting clearly. Try a brighter, sharper photo.") from exc
+    except Exception as exc:
+        raise HTTPException(503, "The image reader is temporarily unavailable. Retry in a moment.") from exc
+
+
 @router.post("/lessons/generate-from-notes", response_model=PipelineJobSchema)
-async def api_generate_from_notes(
+def api_generate_from_notes(
     request: Request,
     file: UploadFile = File(...),
     language: str = Form("en"),
     db: Session = Depends(get_db),
 ):
     enforce_rate_limit(request, "generate_from_notes", max_requests=6, window_seconds=60)
-    raw_bytes = await file.read()
+    raw_bytes = file.file.read()
     filename = file.filename or "uploaded_notes"
     if filename.lower().endswith(".pdf"):
         from app.modules.notes_parser import MAX_FILE_SIZE_BYTES
@@ -943,7 +976,10 @@ async def api_generate_from_notes(
         _run_notes_pipeline_job(job.id, filename, notes_meta, lang_code)
         db.expire_all()
         job = db.get(PipelineJob, job.id)
-        return job
+        result = PipelineJobSchema.model_validate(job)
+        if job.lesson_id:
+            result.lesson = LessonDetailSchema.model_validate(db.get(Lesson, job.lesson_id))
+        return result
 
     worker = threading.Thread(
         target=_run_notes_pipeline_job,
@@ -1505,6 +1541,8 @@ def api_generate_revision_video(
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail="AI teaching is temporarily unavailable. Retry this section.") from exc
 
 
 class NarrationRequest(BaseModel):

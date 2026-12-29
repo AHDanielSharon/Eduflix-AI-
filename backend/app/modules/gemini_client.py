@@ -17,7 +17,7 @@ def _is_transient_error(exc: Exception) -> bool:
     return any(tok in msg for tok in ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "OVERLOADED", "TIMEOUT"))
 
 
-def generate_text(prompt: str, system_instruction: str | None = None, temperature: float = 0.3) -> str:
+def generate_text(prompt: str, system_instruction: str | None = None, temperature: float = 0.3, *, fast_json: bool = False, schema=None) -> str:
     settings = get_settings()
     if not settings.has_gemini:
         raise GeminiNotConfiguredError(
@@ -27,19 +27,28 @@ def generate_text(prompt: str, system_instruction: str | None = None, temperatur
     from google import genai
     from google.genai import types
 
-    client = genai.Client(api_key=settings.gemini_api_key)
-    config = types.GenerateContentConfig(
-        temperature=temperature,
-        system_instruction=system_instruction,
+    client = genai.Client(
+        api_key=settings.gemini_api_key,
+        http_options={"timeout": 65000, "retry_options": {"attempts": 1}} if fast_json else None,
     )
 
     candidate_models = [settings.gemini_model]
+    if fast_json and schema is None and settings.gemini_model != "gemini-3.1-flash-lite":
+        candidate_models.insert(0, "gemini-3.1-flash-lite")
     for fallback in ("gemini-2.5-flash", "gemini-flash-latest"):
         if fallback not in candidate_models:
             candidate_models.append(fallback)
 
     last_exc: Exception | None = None
-    for model_name in candidate_models:
+    for model_name in candidate_models[:2] if fast_json else candidate_models:
+        config = types.GenerateContentConfig(
+            temperature=temperature,
+            system_instruction=system_instruction,
+            response_schema=schema,
+            response_mime_type="application/json" if fast_json else None,
+            thinking_config=types.ThinkingConfig(thinking_level="LOW")
+            if fast_json and model_name.startswith("gemini-3.") else None,
+        )
         for attempt in range(2):
             try:
                 response = client.models.generate_content(
@@ -50,10 +59,10 @@ def generate_text(prompt: str, system_instruction: str | None = None, temperatur
                 return (response.text or "").strip()
             except Exception as exc:
                 last_exc = exc
-                if _is_transient_error(exc) and attempt == 0:
+                if _is_transient_error(exc) and attempt == 0 and not fast_json:
                     time.sleep(0.4)
                     continue
-                if _is_transient_error(exc) or "404" in str(exc) or "NOT_FOUND" in str(exc).upper():
+                if fast_json or _is_transient_error(exc) or "404" in str(exc) or "NOT_FOUND" in str(exc).upper():
                     break
                 raise
 
@@ -71,6 +80,6 @@ def extract_json_payload(raw_text: str) -> Any:
     return json.loads(cleaned)
 
 
-def generate_json(prompt: str, system_instruction: str | None = None, temperature: float = 0.2) -> Any:
-    raw = generate_text(prompt, system_instruction=system_instruction, temperature=temperature)
+def generate_json(prompt: str, system_instruction: str | None = None, temperature: float = 0.2, *, fast_json: bool = False, schema=None) -> Any:
+    raw = generate_text(prompt, system_instruction=system_instruction, temperature=temperature, fast_json=fast_json, schema=schema)
     return extract_json_payload(raw)

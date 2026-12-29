@@ -121,7 +121,7 @@ export default function App() {
     }
   }
 
-  const pollJobUntilDone = (jobId) => {
+  const pollJobUntilDone = (jobId, extra = {}) => {
     pollRef.current = setInterval(async () => {
       try {
         const latest = await api.getJob(jobId)
@@ -129,7 +129,7 @@ export default function App() {
         if (latest.status === 'completed' && latest.lesson_id) {
           stopPolling()
           const detail = await api.getLesson(latest.lesson_id)
-          setActiveLesson(detail)
+          setActiveLesson({ ...detail, ...extra })
           setView('lesson')
           loadBootstrap()
         } else if (latest.status === 'failed') {
@@ -166,19 +166,23 @@ export default function App() {
 
   const handleGenerateFromNotes = async (file, language = 'en') => {
     setError('')
-    startOptimisticProgress(file.name, language)
+    startOptimisticProgress(file[0]?.name || file.name, language)
+    stopPolling()
     try {
-      const job = await api.generateFromNotes(file, language)
-      stopPolling()
+      const job = await api.generateFromNotes(file, language, (stage_label, progress_pct) => {
+        setActiveJob(prev => ({ ...prev, stage_label, progress_pct,
+          stage: progress_pct >= 60 ? 'searching_sources' : 'understanding_topic' }))
+      })
       setActiveJob(job)
+      if (job.status === 'failed') throw new Error(job.error_message || 'Unable to analyse these notes.')
       if (job.status === 'completed' && job.lesson_id) {
-        const detail = await api.getLesson(job.lesson_id)
-        setActiveLesson(detail)
+        const detail = job.lesson || await api.getLesson(job.lesson_id)
+        setActiveLesson({ ...detail, autoTeach: true, firstSection: job.firstSection })
         setView('lesson')
         loadBootstrap()
         return
       }
-      pollJobUntilDone(job.id)
+      pollJobUntilDone(job.id, { autoTeach: true, firstSection: job.firstSection })
     } catch (err) {
       stopPolling()
       setView('home')

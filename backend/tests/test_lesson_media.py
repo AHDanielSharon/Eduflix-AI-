@@ -50,3 +50,15 @@ class MediaTests(unittest.TestCase):
         self.assertEqual(response.content, b"RIFFtest")
         narrate.assert_called_once_with("A worked example.", "Kore")
         self.assertEqual(client.post(path, json={"text": ""}).status_code, 422)
+
+    @patch("app.modules.notes_parser.get_settings")
+    @patch("app.modules.notes_parser._analyse_single_chunk")
+    def test_full_topic_plan(self, analyse, settings):
+        from app.modules.notes_parser import analyse_uploaded_notes
+        source = "Z" * 50000
+        def plan(chunk, index, *args):
+            return {"subtopics": [{"title": f"Topic {index}.{i}"} for i in range(4)]}
+        analyse.side_effect = plan
+        result = analyse_uploaded_notes(source, "test.txt")
+        self.assertEqual(len(result["subtopics"]), 16)
+        self.assertEqual(sum(len(c.args[0]) for c in analyse.call_args_list), len(source))

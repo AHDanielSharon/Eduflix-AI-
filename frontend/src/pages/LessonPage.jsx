@@ -36,7 +36,7 @@ const TABS = [
 export default function LessonPage({ lesson: initialLesson, onGoHome }) {
   const [lesson, setLesson] = useState(initialLesson)
   const [activeIndex, setActiveIndex] = useState(0)
-  const [activeTab, setActiveTab] = useState('learn')
+  const [activeTab, setActiveTab] = useState(initialLesson.segments?.length ? 'learn' : 'revision')
   const [showSources, setShowSources] = useState(false)
   const [seekTarget, setSeekTarget] = useState(null)
   const [bookmarks, setBookmarks] = useState([])
@@ -312,6 +312,13 @@ export default function LessonPage({ lesson: initialLesson, onGoHome }) {
                 </span>
               </div>
               <div className="space-y-2">
+                {lesson.subtopics?.filter(sub => !sub.is_covered).map(sub => (
+                  <a key={sub.title} className="block rounded-xl border border-white/10 p-3 text-sm text-sky-200"
+                    href={'https://www.youtube.com/results?search_query=' + encodeURIComponent(sub.search_query || sub.title)}
+                    target="_blank" rel="noopener noreferrer">
+                    {sub.title} ? No verified match. Search YouTube
+                  </a>
+                ))}
                 {segments.map((seg, idx) => {
                   const isActive = idx === activeIndex
                   return (
@@ -400,14 +407,17 @@ export default function LessonPage({ lesson: initialLesson, onGoHome }) {
         </div>
       )}
 
-      {activeTab === 'revision' && (
+      <div hidden={activeTab !== 'revision'}>
         <RevisionVideoPlayer
+          visible={activeTab === 'revision'}
+          autoTeach={initialLesson.autoTeach}
+          firstSection={initialLesson.firstSection}
           key={lesson.id}
           lessonId={lesson.id}
           lessonContext={fallbackLessonContext}
           topic={lesson.topic}
         />
-      )}
+      </div>
 
       {activeTab === 'quiz' && (
         <QuizPanel

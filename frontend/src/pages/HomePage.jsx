@@ -151,11 +151,12 @@ export default function HomePage({
               <input
                 ref={fileInputRef}
                 type="file"
-                accept=".pdf,.pptx,.ppt,.docx,.doc,.txt,.md"
+                multiple
+                accept=".pdf,.pptx,.docx,.txt,.md,.jpg,.jpeg,.png,.webp"
                 className="hidden"
                 onChange={(e) => {
-                  const file = e.target.files?.[0]
-                  if (file) setSelectedFile(file)
+                  const files = Array.from(e.target.files || [])
+                  if (files.length) setSelectedFile(files)
                 }}
               />
               {!selectedFile ? (
@@ -166,7 +167,8 @@ export default function HomePage({
                 >
                   <Upload className="h-6 w-6 text-emerald-300" />
                   <p className="text-sm font-semibold text-white">
-                    Upload PDF, PPTX, DOCX, or TXT
+                    Upload printed or handwritten notes<br />
+                    <span className="text-xs font-normal text-slate-300">One PDF, DOCX, PPTX, TXT or MD file, or multiple JPG, PNG or WebP photos</span>
                   </p>
                 </button>
               ) : (
@@ -175,10 +177,10 @@ export default function HomePage({
                     <FileText className="h-5 w-5 shrink-0 text-emerald-300" />
                     <div className="min-w-0">
                       <p className="truncate text-sm font-semibold text-white">
-                        {selectedFile.name}
+                        {selectedFile.length === 1 ? selectedFile[0].name : selectedFile.length + ' photos'}
                       </p>
                       <p className="text-xs text-emerald-200/80">
-                        {(selectedFile.size / 1024).toFixed(1)} KB
+                        {(selectedFile.reduce((sum, f) => sum + f.size, 0) / 1024).toFixed(1)} KB
                       </p>
                     </div>
                   </div>

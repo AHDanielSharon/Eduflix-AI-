@@ -44,7 +44,7 @@ function sceneIcon(type) {
   }
 }
 
-export default function RevisionVideoPlayer({ lessonId, lessonContext = null, topic = '' }) {
+export default function RevisionVideoPlayer({ visible = true, autoTeach, firstSection, lessonId, lessonContext = null, topic = '' }) {
   const [storyboard, setStoryboard] = useState(null)
   const [generating, setGenerating] = useState(false)
   const [error, setError] = useState('')
@@ -61,6 +61,7 @@ export default function RevisionVideoPlayer({ lessonId, lessonContext = null, to
   const [audioError, setAudioError] = useState('')
   const [restart, setRestart] = useState(0)
   const parts = useRef([])
+  const prefetched = useRef(firstSection)
   const cancelled = useRef(false)
   const stageRef = useRef(null)
   const context = useRef(null)
@@ -202,26 +203,41 @@ export default function RevisionVideoPlayer({ lessonId, lessonContext = null, to
         }
         if (cancelled.current) return
         const started = Date.now()
-        const data = await api.generateRevisionVideo(lessonId, lessonContext, saved.length)
+        const ready = saved.length === 0 && await prefetched.current
+        prefetched.current = null
+        const data = ready ? { ...ready, title: topic } : await api.generateRevisionVideo(lessonId, lessonContext, saved.length)
         if (cancelled.current) return
-        saved.push({ ...data, started })
+        const base = saved.reduce((total, part) => total + part.scenes.length, 0)
+        saved.push({ ...data, started, scenes: data.scenes.map((sc, i) => ({ ...sc, index: base + i + 1 })) })
+        const all = saved.flatMap(part => part.scenes)
+        setStoryboard({
+          ...saved[0],
+          scenes: all,
+          total_duration_seconds: saved.reduce((sum, part) => sum + part.total_duration_seconds, 0),
+        })
+        if (saved.length === 1) {
+          setSceneIdx(0)
+          setRevealAnswer(false)
+          setSceneElapsed(0)
+        }
       }
-      const all = saved.flatMap(part => part.scenes)
-      setStoryboard({
-        ...saved[0],
-        scenes: all.map((sc, i) => ({ ...sc, index: i + 1 })),
-        total_duration_seconds: saved.reduce((sum, part) => sum + part.total_duration_seconds, 0),
-      })
       parts.current = []
-      setSceneIdx(0)
-      setRevealAnswer(false)
-      setSceneElapsed(0)
     } catch (err) {
       setError('Section ' + (parts.current.length + 1) + ' failed. ' + err.message)
     } finally {
       setGenerating(false)
     }
   }
+
+  useEffect(() => {
+    if (!visible) setPlaying(false)
+  }, [visible])
+
+  useEffect(() => {
+    if (!autoTeach) return
+    const timer = setTimeout(handleGenerate, 0)
+    return () => clearTimeout(timer)
+  }, [autoTeach])
 
   const handleFullscreen = () => {
     if (stageRef.current?.requestFullscreen) {

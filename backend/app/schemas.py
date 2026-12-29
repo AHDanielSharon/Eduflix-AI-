@@ -137,6 +137,7 @@ class GenerateLessonRequest(BaseModel):
 
 
 class PipelineJobSchema(BaseModel):
+    lesson: LessonDetailSchema | None = None
     model_config = ConfigDict(from_attributes=True)
     id: str
     topic: str

@@ -4,6 +4,8 @@ import json
 
 from typing import Any
 
+from pydantic import BaseModel, Field
+
 from app.config import get_settings
 from app.modules.gemini_client import generate_json
 
@@ -81,13 +83,36 @@ Do not reveal its answer in the question. Never predict exam marks.
 """
 
 
+class ExampleStep(BaseModel):
+    label: str
+    detail: str
+
+
+class TeachingUnit(BaseModel):
+    sources: list[int]
+    name: str
+    idea: str
+    why: str
+    explain: str
+    example: str
+    steps: list[ExampleStep] = Field(min_length=2, max_length=4)
+    cue: str
+    practice: str
+    question: str
+    answer: str
+
+
+class TeachingSection(BaseModel):
+    lessons: list[TeachingUnit]
+
+
 def _teach(topic, passages, previous):
-    prompt = json.dumps({"topic": topic, "previous": previous, "passages": passages},
+    prompt = json.dumps({"topic": topic, "previous": previous, "passages": passages, "required_source_ids": list(passages)},
                         ensure_ascii=False)
     required = "name idea why explain example cue practice question answer".split()
     for attempt in range(2):
         try:
-            raw = generate_json(prompt, system_instruction=_TEACH, temperature=0.25)
+            raw = generate_json(prompt, system_instruction=_TEACH, temperature=0.25, fast_json=True, schema=TeachingSection)
             lessons = _clean_text(raw)["lessons"]
             if not isinstance(lessons, list):
                 raise ValueError
@@ -104,6 +129,9 @@ def _teach(topic, passages, previous):
                     if not all(isinstance(step[k], str) and step[k] for k in ("label", "detail")):
                         raise ValueError
                 ids = item["sources"]
+                if isinstance(ids, list):
+                    ids = [int(i) if isinstance(i, str) and i.isdecimal() else i for i in ids]
+                    item["sources"] = ids
                 if not isinstance(ids, list) or not ids or any(type(i) is not int for i in ids):
                     raise ValueError
                 covered.update(ids)
