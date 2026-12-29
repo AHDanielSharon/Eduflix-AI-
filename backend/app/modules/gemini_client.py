@@ -29,11 +29,11 @@ def generate_text(prompt: str, system_instruction: str | None = None, temperatur
 
     client = genai.Client(
         api_key=settings.gemini_api_key,
-        http_options={"timeout": 65000, "retry_options": {"attempts": 1}} if fast_json else None,
+        http_options={"api_version": "v1beta", "timeout": 65000, "retry_options": {"attempts": 1}} if fast_json else None,
     )
 
     candidate_models = [settings.gemini_model]
-    if fast_json and schema is None and settings.gemini_model != "gemini-3.1-flash-lite":
+    if fast_json and settings.gemini_model != "gemini-3.1-flash-lite":
         candidate_models.insert(0, "gemini-3.1-flash-lite")
     for fallback in ("gemini-2.5-flash", "gemini-flash-latest"):
         if fallback not in candidate_models:
@@ -44,7 +44,7 @@ def generate_text(prompt: str, system_instruction: str | None = None, temperatur
         config = types.GenerateContentConfig(
             temperature=temperature,
             system_instruction=system_instruction,
-            response_schema=schema,
+            response_schema=schema if model_name == candidate_models[0] else None,
             response_mime_type="application/json" if fast_json else None,
             thinking_config=types.ThinkingConfig(thinking_level="LOW")
             if fast_json and model_name.startswith("gemini-3.") else None,
