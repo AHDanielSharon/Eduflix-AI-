@@ -29,7 +29,7 @@ async function pdfReader(file) {
   pdfjs.GlobalWorkerOptions.workerSrc = worker.default
   const pdf = await pdfjs.getDocument({ data: await file.arrayBuffer(), isEvalSupported: false }).promise
   const visual = new Set(['paintImageXObject', 'paintInlineImageXObject', 'paintImageMaskXObject',
-    'paintImageXObjectRepeat', 'constructPath', 'shadingFill'].map(name => pdfjs.OPS[name]))
+    'paintImageXObjectRepeat', 'shadingFill'].map(name => pdfjs.OPS[name]))
   return {
     count: pdf.numPages,
     close: () => pdf.destroy(),
@@ -39,7 +39,16 @@ async function pdfReader(file) {
         const content = await page.getTextContent()
         const text = content.items.map(item => (item.str || '') + (item.hasEOL ? '\n' : ' ')).join('').trim()
         const ops = await page.getOperatorList()
-        if (text && !text.includes('\uFFFD') && !ops.fnArray.some(op => visual.has(op))) return { text }
+        const hasIllustration = ops.fnArray.some((op, index) => {
+          if (visual.has(op)) return true
+          if (op !== pdfjs.OPS.constructPath) return false
+          const [paint, paths, bounds] = ops.argsArray[index]
+          // Skip clipping rectangles, thin borders and underlines in printed notes.
+          if (paint === pdfjs.OPS.endPath) return false
+          if (!bounds || paths?.[0]?.length !== 13) return true
+          return Math.min(bounds[2] - bounds[0], bounds[3] - bounds[1]) > 2
+        })
+        if (text && !text.includes('\uFFFD') && !hasIllustration) return { text }
         if (!text && !ops.fnArray.length) return { text: '' }
         const base = page.getViewport({ scale: 1 })
         const viewport = page.getViewport({ scale: 2200 / Math.max(base.width, base.height) })
@@ -55,7 +64,7 @@ async function pdfReader(file) {
   }
 }
 
-export async function prepareNotes(input, readImages, update) {
+export async function prepareNotes(input, readImages, update, onFirstPage) {
   const files = Array.isArray(input) ? input : [input]
   const first = files[0]
   const images = files.every(file => /\.(png|jpe?g|webp)$/i.test(file.name))
@@ -100,6 +109,7 @@ export async function prepareNotes(input, readImages, update) {
       let bytes = 0
       for (let i = start; i < end; i++) {
         const { text, image } = await reader.get(i)
+        if (i === 0 && text) onFirstPage?.(text)
         if (!image) { pages[i] = text; continue }
         if (bytes + image.size > 3400000) {
           await recognize(batch)
@@ -110,6 +120,7 @@ export async function prepareNotes(input, readImages, update) {
         bytes += image.size
       }
       await recognize(batch)
+      if (!start) onFirstPage?.(pages.find(Boolean))
       done += end - start
       update('Read ' + done + ' of ' + reader.count + ' pages', 10 + Math.round(done * 45 / reader.count))
     }

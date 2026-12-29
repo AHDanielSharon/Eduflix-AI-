@@ -13,6 +13,8 @@ export default function App() {
   const [activeJob, setActiveJob] = useState(null)
   const [activeLesson, setActiveLesson] = useState(null)
   const [error, setError] = useState('')
+  const [preview, setPreview] = useState([])
+  const uploadId = useRef(0)
   const pollRef = useRef(null)
 
   const loadBootstrap = async () => {
@@ -93,6 +95,8 @@ export default function App() {
   }
 
   const handleGoHome = () => {
+    uploadId.current++
+    setPreview([])
     stopPolling()
     setView('home')
     setError('')
@@ -166,13 +170,18 @@ export default function App() {
 
   const handleGenerateFromNotes = async (file, language = 'en') => {
     setError('')
+    const id = ++uploadId.current
+    setPreview([])
     startOptimisticProgress(file[0]?.name || file.name, language)
     stopPolling()
     try {
       const job = await api.generateFromNotes(file, language, (stage_label, progress_pct) => {
         setActiveJob(prev => ({ ...prev, stage_label, progress_pct,
           stage: progress_pct >= 60 ? 'searching_sources' : 'understanding_topic' }))
+      }, videos => {
+        if (id === uploadId.current) setPreview(videos)
       })
+      if (id !== uploadId.current) return
       setActiveJob(job)
       if (job.status === 'failed') throw new Error(job.error_message || 'Unable to analyse these notes.')
       if (job.status === 'completed' && job.lesson_id) {
@@ -220,6 +229,23 @@ export default function App() {
 
       {view === 'generating' && (
         <main className="mx-auto max-w-7xl px-4 py-12 sm:px-6 lg:px-8">
+          {preview.length > 0 && (
+            <section className="mx-auto mb-5 max-w-3xl">
+              <h2 className="mb-2 text-lg font-bold">Start watching while we prepare the full lesson</h2>
+              <div className="grid gap-2 sm:grid-cols-3">
+                {preview.map(video => (
+                  <a key={video.id} href={'https://www.youtube.com/watch?v=' + encodeURIComponent(video.id)}
+                    target="_blank" rel="noopener noreferrer"
+                    className="glass-card rounded-xl p-2 text-sm hover:text-emerald-300">
+                    <img alt="" className="mb-2 aspect-video rounded-lg object-cover"
+                      src={'https://i.ytimg.com/vi/' + video.id + '/mqdefault.jpg'} />
+                    <strong className="line-clamp-2">{video.title}</strong>
+                    <span className="text-xs text-slate-400">{video.channel}</span>
+                  </a>
+                ))}
+              </div>
+            </section>
+          )}
           <ProgressPipeline job={activeJob} />
           {activeJob?.status === 'failed' && (
             <div className="mt-6 text-center">

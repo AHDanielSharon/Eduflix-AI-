@@ -461,7 +461,7 @@ def _execute_turbo_live_plan(
             res = discover_sources_for_subtopic(
                 subtopic_title=sub["title"],
                 search_query=sub.get("search_query", f"{topic} {sub['title']} explained"),
-                max_results=3,
+                max_results=6,
                 language=lang_code,
             )
             return sub["title"], res["videos"]
@@ -493,7 +493,7 @@ def _execute_turbo_live_plan(
     for sub in subtopics:
         sub_title = sub["title"]
         ranked = instant_rank_candidates(
-            topic=topic,
+            topic="" if source_notes_text else topic,
             subtopic_title=sub_title,
             subtopic_concepts=sub.get("key_concepts", []),
             candidates=raw_by_subtopic.get(sub_title, []),
@@ -528,7 +528,7 @@ def _execute_turbo_live_plan(
 
     def broader_matches(sub):
         sub_title = sub["title"]
-        fallback_terms = " ".join(sub_title.split()[:3])
+        fallback_terms = sub_title if source_notes_text else " ".join(sub_title.split()[:3])
         fb_query = f"{fallback_terms} lecture tutorial" if lang_code == "en" else f"{fallback_terms} lecture in {lang_name}"
         try:
             fb_vids = discover_sources_for_subtopic(
@@ -538,7 +538,7 @@ def _execute_turbo_live_plan(
                 language=lang_code,
             )["videos"]
             fb_ranked = instant_rank_candidates(
-                topic=topic,
+                topic="" if source_notes_text else topic,
                 subtopic_title=sub_title,
                 subtopic_concepts=sub.get("key_concepts", []),
                 candidates=fb_vids,
@@ -559,10 +559,6 @@ def _execute_turbo_live_plan(
         if best:
             chosen_per_subtopic[sub_title] = best
             used_video_ids.add(best["video_id"])
-        else:
-            warnings.append(
-                f"No suitable {lang_name} video passed relevance & language checks for: '{sub_title}'."
-            )
 
     _update_job(
         job_id,
@@ -616,7 +612,7 @@ def _execute_turbo_live_plan(
     if not sequenced["coverage_verified"]:
         missing = sequenced["coverage_report"].get("missing_subtopics", [])
         if missing:
-            warnings.append(f"Some subtopics lacked verified {lang_name} videos: {', '.join(missing)}")
+            warnings.append(f"{len(missing)} topics have YouTube search links instead of verified {lang_name} videos. See Lesson Chapters.")
 
     _update_job(
         job_id,
@@ -904,6 +900,25 @@ def api_generate_lesson(req: GenerateLessonRequest, request: Request, db: Sessio
     )
     worker.start()
     return job
+
+
+@router.get("/notes/first-videos")
+def first_videos(request: Request, subject: str, language: str = "en"):
+    """Offer ranked matches for the first heading while the full plan is built."""
+    enforce_rate_limit(request, "first_videos", max_requests=8, window_seconds=60)
+    if not 4 <= len(subject) <= 140:
+        raise HTTPException(422, "Provide a short heading.")
+    lang = normalize_lang_code(language)
+    try:
+        results = discover_sources_for_subtopic(
+            subtopic_title=subject, search_query=f"{subject} explained",
+            max_results=6, language=lang,
+        )
+    except Exception:
+        return []
+    ranked = instant_rank_candidates("", subject, [], results["videos"], target_language=lang)
+    return [{"id": v["video_id"], "title": v["title"], "channel": v["channel_name"]}
+            for v in ranked if v["status"] == "selected"][:3]
 
 
 @router.post("/notes/read-images")
@@ -1517,7 +1532,7 @@ def api_generate_revision_video(
     section: int | None = None,
     db: Session = Depends(get_db),
 ):
-    enforce_rate_limit(request, "generate_revision_video", max_requests=6, window_seconds=60)
+    enforce_rate_limit(request, "generate_revision_video", max_requests=24, window_seconds=60)
     lesson = db.get(Lesson, lesson_id)
     if lesson:
         topic = lesson.topic

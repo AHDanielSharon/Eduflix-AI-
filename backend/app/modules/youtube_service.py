@@ -113,7 +113,6 @@ def search_educational_videos(
         "videoEmbeddable": "true",
         "safeSearch": "strict",
         "relevanceLanguage": lang_code,
-        "videoDuration": "medium",  # 4-20 min educational sweet spot
     }
 
     search_resp = _get_with_retry(_HTTP_CLIENT, f"{YOUTUBE_API_BASE}/search", search_params)

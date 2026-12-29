@@ -17,7 +17,7 @@ async function request(path, options = {}) {
     } catch {
       // ignore json parse failure
     }
-    throw new Error(detail)
+    throw Object.assign(new Error(detail), { status: res.status })
   }
   return res.json()
 }
@@ -52,13 +52,24 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ topic, mode, language }),
     }),
-  generateFromNotes: async (input, language = 'en', update = () => {}) => {
+  generateFromNotes: async (input, language = 'en', update = () => {}, preview = () => {}) => {
     const read = async images => {
       const body = new FormData()
       images.forEach(image => body.append('files', image, 'page.jpg'))
       return upload('/notes/read-images', body)
     }
-    const file = await prepareNotes(input, read, update)
+    let searched = false
+    const firstPage = text => {
+      if (!text || searched) return
+      const subject = text.split(/\n/).slice(0, 8).map(line => line.trim()).find(line =>
+        line.length >= 6 && line.length <= 120 && !/^(module|unit|chapter|page)\s*[\dIVX]+\s*$/i.test(line)
+        && !/^\[Page|https?:|@/i.test(line) && line.split(/\s+/).length <= 14)
+      if (!subject) return
+      searched = true
+      request('/notes/first-videos?' + new URLSearchParams({ subject, language }))
+        .then(preview).catch(() => {})
+    }
+    const file = await prepareNotes(input, read, update, firstPage)
     if (file.size > 4000000) throw new Error('The extracted document exceeds 4 MB. Split it into smaller chapters.')
     update('Identifying topics and finding YouTube videos...', 60)
     const body = new FormData()
@@ -69,6 +80,7 @@ export const api = {
     if (/\.(txt|md)$/i.test(file.name)) {
       const source = (await file.text()).trim()
       if (source) {
+        firstPage(source)
         firstSection = api.generateRevisionVideo('pending-notes', {
           topic: file.name.replace(/\.[^.]+$/, ''), source_notes_text: source,
         }, 0).catch(() => null)

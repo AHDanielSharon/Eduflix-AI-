@@ -1,3 +1,4 @@
+import { buildSections } from '../api/sections'
 import React, { useEffect, useRef, useState } from 'react'
 import {
   Play,
@@ -193,37 +194,52 @@ export default function RevisionVideoPlayer({ visible = true, autoTeach, firstSe
     setError('')
     try {
       const saved = parts.current
-      const count = () => saved[0]?.section_count || 1
-      while (saved.length < count()) {
-        setProgress(saved.length ? 'Teaching section ' + (saved.length + 1) + ' of ' + count() : 'Reading your material...')
-        // Keep requests within the six-per-minute generation limit.
-        if (saved.length >= 6) {
-          const wait = saved[saved.length - 6].started + 61000 - Date.now()
-          if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait))
-        }
-        if (cancelled.current) return
-        const started = Date.now()
-        const ready = saved.length === 0 && await prefetched.current
-        prefetched.current = null
-        const data = ready ? { ...ready, title: topic } : await api.generateRevisionVideo(lessonId, lessonContext, saved.length)
-        if (cancelled.current) return
-        const base = saved.reduce((total, part) => total + part.scenes.length, 0)
-        saved.push({ ...data, started, scenes: data.scenes.map((sc, i) => ({ ...sc, index: base + i + 1 })) })
-        const all = saved.flatMap(part => part.scenes)
-        setStoryboard({
-          ...saved[0],
-          scenes: all,
-          total_duration_seconds: saved.reduce((sum, part) => sum + part.total_duration_seconds, 0),
-        })
-        if (saved.length === 1) {
-          setSceneIdx(0)
-          setRevealAnswer(false)
-          setSceneElapsed(0)
-        }
+      setProgress('Preparing your lesson...')
+      const load = async index => {
+        const ready = index === 0 && await prefetched.current
+        if (index === 0) prefetched.current = null
+        return ready ? { ...ready, title: topic } : api.generateRevisionVideo(lessonId, lessonContext, index)
       }
-      parts.current = []
+      let published = 0
+      const publish = (parts, includeGaps = false) => {
+        const complete = parts.filter(Boolean)
+        setProgress(complete.length + ' of ' + (parts[0]?.section_count || 1) + ' sections ready')
+        let end = 0
+        while (parts[end]) end++
+        if (!includeGaps && end <= published) return
+        const visibleParts = includeGaps ? complete : parts.slice(0, end)
+        if (!visibleParts.length) return
+        let offset = 0
+        const ordered = visibleParts.flatMap(part => {
+          if (part.scenes[0].index !== offset + 1) {
+            part.scenes = part.scenes.map((scene, i) => ({ ...scene, index: offset + i + 1 }))
+          }
+          offset += part.scenes.length
+          return part.scenes
+        })
+        setStoryboard({
+          ...parts[0], scenes: ordered,
+          total_duration_seconds: visibleParts.reduce((sum, part) => sum + part.total_duration_seconds, 0),
+        })
+        if (!published) {
+          setSceneIdx(0)
+          setSceneElapsed(0)
+          setRevealAnswer(false)
+        }
+        published = end
+      }
+      const failed = await buildSections(saved, load, publish, () => cancelled.current)
+      if (cancelled.current) return
+      if (failed.size) {
+        publish(saved, true)
+        const numbers = [...failed.keys()].map(i => i + 1).join(', ')
+        setError('Still missing section(s) ' + numbers + '. Retry to fill only these gaps.')
+      } else {
+        publish(saved, true)
+        parts.current = []
+      }
     } catch (err) {
-      setError('Section ' + (parts.current.length + 1) + ' failed. ' + err.message)
+      setError(err.message)
     } finally {
       setGenerating(false)
     }
