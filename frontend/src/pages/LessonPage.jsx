@@ -55,6 +55,15 @@ export default function LessonPage({ lesson: initialLesson, onGoHome }) {
 
   const segments = lesson?.segments || []
   const activeSegment = segments[activeIndex]
+  const uniqueVideos = new Set(segments.map(segment => segment.video_id))
+  const alternatives = new Map()
+  for (const candidate of lesson.candidates || []) {
+    if (candidate.status !== 'selected' || !candidate.embeddable || uniqueVideos.has(candidate.video_id)) continue
+    const key = candidate.subtopic_title
+    if (!alternatives.has(key)) alternatives.set(key, [])
+    alternatives.get(key).push(candidate)
+    uniqueVideos.add(candidate.video_id)
+  }
 
   const fallbackLessonContext = {
     topic: lesson.topic || lesson.title || '',
@@ -171,7 +180,7 @@ export default function LessonPage({ lesson: initialLesson, onGoHome }) {
             </span>
             <span className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-black/30 px-3 py-1 text-xs text-slate-200">
               <Layers className="h-3.5 w-3.5 text-teal-300" />
-              {segments.length} chapters
+              {uniqueVideos.size} distinct videos including alternatives
             </span>
           </div>
 
@@ -223,6 +232,48 @@ export default function LessonPage({ lesson: initialLesson, onGoHome }) {
         </div>
       )}
 
+      {lesson.source_notes_text && lesson.subtopics?.length > 0 && (
+        <details className="mb-5 rounded-2xl border border-white/15 bg-slate-950/70 p-4">
+          <summary className="cursor-pointer text-sm font-semibold text-emerald-200">
+            Browse {lesson.subtopics.length} topics &middot; {segments.length} matched chapters &middot; {uniqueVideos.size} distinct videos
+          </summary>
+          <div className="mt-4 grid gap-3 md:grid-cols-2">
+            {lesson.subtopics.map((sub, i) => {
+              const index = segments.findIndex(seg => seg.subtopic_title === sub.title)
+              const segment = segments[index]
+              return (
+                <div key={sub.id || i} className="rounded-xl border border-white/10 bg-black/20 p-3">
+                  <h3 className="text-sm font-bold">{i + 1}. {sub.title}</h3>
+                  <p className="mt-1 text-xs text-slate-300">{sub.key_concepts?.join(' / ')}</p>
+                  {segment ? (
+                    <button type="button" className="mt-2 block text-left text-sm text-emerald-300 hover:underline"
+                      onClick={() => {
+                        setActiveIndex(index)
+                        setActiveTab('learn')
+                        requestAnimationFrame(() => document.getElementById('lesson-player')?.scrollIntoView({ block: 'center' }))
+                      }}>
+                      Play &middot; {segment.video_title}
+                    </button>
+                  ) : (
+                    <a className="mt-2 block text-sm text-amber-200 hover:underline" target="_blank" rel="noopener noreferrer"
+                      href={'https://www.youtube.com/results?search_query=' + encodeURIComponent(sub.search_query || sub.title)}>
+                      No verified match &middot; Search YouTube
+                    </a>
+                  )}
+                  {alternatives.get(sub.title)?.map(video => (
+                    <a key={video.video_id} className="mt-2 block text-xs text-sky-200 hover:underline"
+                      target="_blank" rel="noopener noreferrer"
+                      href={'https://www.youtube.com/watch?v=' + encodeURIComponent(video.video_id)}>
+                      Alternative &middot; {video.title}
+                    </a>
+                  ))}
+                </div>
+              )
+            })}
+          </div>
+        </details>
+      )}
+
       {/* Navigation Tabs */}
       <div className="mb-6 flex flex-wrap gap-2 border-b border-white/10 pb-3">
         {TABS.map((tab) => {
@@ -249,7 +300,7 @@ export default function LessonPage({ lesson: initialLesson, onGoHome }) {
       {activeTab === 'learn' && (
         <div className="grid gap-6 xl:grid-cols-12">
           {/* Left: Video Player + Bookmarks + Chapters */}
-          <div className="space-y-6 xl:col-span-8">
+          <div id="lesson-player" className="space-y-6 xl:col-span-8">
             <VideoPlayer
               lesson={lesson}
               segments={segments}
@@ -308,7 +359,7 @@ export default function LessonPage({ lesson: initialLesson, onGoHome }) {
                 <span className="text-xs text-slate-300">
                   {lesson.coverage_report?.covered_count ?? segments.length} /{' '}
                   {lesson.coverage_report?.total_subtopics ?? lesson.subtopics?.length ?? segments.length}{' '}
-                  subtopics covered
+                  topics with a video match
                 </span>
               </div>
               <div className="space-y-2">
@@ -316,7 +367,7 @@ export default function LessonPage({ lesson: initialLesson, onGoHome }) {
                   <a key={sub.title} className="block rounded-xl border border-white/10 p-3 text-sm text-sky-200"
                     href={'https://www.youtube.com/results?search_query=' + encodeURIComponent(sub.search_query || sub.title)}
                     target="_blank" rel="noopener noreferrer">
-                    {sub.title} ? No verified match. Search YouTube
+                    {sub.title} · No verified match. Search YouTube
                   </a>
                 ))}
                 {segments.map((seg, idx) => {

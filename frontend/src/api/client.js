@@ -1,3 +1,4 @@
+import { previewTopics } from './previewTopics'
 import { prepareNotes } from './readNotes'
 const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '') + '/api'
 
@@ -53,23 +54,37 @@ export const api = {
       body: JSON.stringify({ topic, mode, language }),
     }),
   generateFromNotes: async (input, language = 'en', update = () => {}, preview = () => {}) => {
-    const read = async images => {
+    const read = async (images, diagramsOnly) => {
       const body = new FormData()
+      if (diagramsOnly) body.append('diagrams_only', 'true')
       images.forEach(image => body.append('files', image, 'page.jpg'))
       return upload('/notes/read-images', body)
     }
-    let searched = false
-    const firstPage = text => {
-      if (!text || searched) return
-      const subject = text.split(/\n/).slice(0, 8).map(line => line.trim()).find(line =>
-        line.length >= 6 && line.length <= 120 && !/^(module|unit|chapter|page)\s*[\dIVX]+\s*$/i.test(line)
-        && !/^\[Page|https?:|@/i.test(line) && line.split(/\s+/).length <= 14)
-      if (!subject) return
-      searched = true
-      request('/notes/first-videos?' + new URLSearchParams({ subject, language }))
-        .then(preview).catch(() => {})
+    const searches = new Map()
+    const showPreviews = pages => {
+      const topics = previewTopics(pages)
+      const publish = () => {
+        const seen = new Set()
+        const cards = []
+        for (const { subject, page, results } of [...searches.values()].sort((a,b) => a.page - b.page)) {
+          for (const result of results) {
+            if (seen.has(result.id)) continue
+            seen.add(result.id)
+            cards.push({ ...result, subject, page })
+            if (searches.size > 1) break
+          }
+        }
+        preview(cards)
+      }
+      for (const { title: subject, page, key } of topics) {
+        if (searches.has(key) || searches.size >= 8) continue
+        const entry = { subject, page, results: [] }
+        searches.set(key, entry)
+        request('/notes/first-videos?' + new URLSearchParams({ subject, language }))
+          .then(results => { entry.results = results; publish() }).catch(() => {})
+      }
     }
-    const file = await prepareNotes(input, read, update, firstPage)
+    const file = await prepareNotes(input, read, update, showPreviews)
     if (file.size > 4000000) throw new Error('The extracted document exceeds 4 MB. Split it into smaller chapters.')
     update('Identifying topics and finding YouTube videos...', 60)
     const body = new FormData()
@@ -80,7 +95,7 @@ export const api = {
     if (/\.(txt|md)$/i.test(file.name)) {
       const source = (await file.text()).trim()
       if (source) {
-        firstPage(source)
+        if (!searches.size) showPreviews([source])
         firstSection = api.generateRevisionVideo('pending-notes', {
           topic: file.name.replace(/\.[^.]+$/, ''), source_notes_text: source,
         }, 0).catch(() => null)

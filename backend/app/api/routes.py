@@ -905,7 +905,7 @@ def api_generate_lesson(req: GenerateLessonRequest, request: Request, db: Sessio
 @router.get("/notes/first-videos")
 def first_videos(request: Request, subject: str, language: str = "en"):
     """Offer ranked matches for the first heading while the full plan is built."""
-    enforce_rate_limit(request, "first_videos", max_requests=8, window_seconds=60)
+    enforce_rate_limit(request, "first_videos", max_requests=24, window_seconds=60)
     if not 4 <= len(subject) <= 140:
         raise HTTPException(422, "Provide a short heading.")
     lang = normalize_lang_code(language)
@@ -922,7 +922,7 @@ def first_videos(request: Request, subject: str, language: str = "en"):
 
 
 @router.post("/notes/read-images")
-def read_images(request: Request, files: list[UploadFile] = File(...)):
+def read_images(request: Request, files: list[UploadFile] = File(...), diagrams_only: bool = Form(False)):
     from google.genai import types
     from app.modules.lesson_media import transcribe
 
@@ -938,7 +938,7 @@ def read_images(request: Request, files: list[UploadFile] = File(...)):
             raise HTTPException(413, "Reduce the photo size and retry.")
         parts.append(types.Part.from_bytes(data=data, mime_type=file.content_type))
     try:
-        return {"pages": transcribe(parts, len(parts))}
+        return {"pages": transcribe(parts, len(parts), diagrams_only=diagrams_only)}
     except ValueError as exc:
         raise HTTPException(422, "Could not read the handwriting clearly. Try a brighter, sharper photo.") from exc
     except Exception as exc:

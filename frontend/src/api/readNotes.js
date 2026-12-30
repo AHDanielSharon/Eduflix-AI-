@@ -33,11 +33,14 @@ async function pdfReader(file) {
   return {
     count: pdf.numPages,
     close: () => pdf.destroy(),
-    async get(index) {
+    async text(index) {
+      const page = await pdf.getPage(index + 1)
+      const content = await page.getTextContent()
+      return content.items.map(item => (item.str || '') + (item.hasEOL ? '\n' : ' ')).join('').trim()
+    },
+    async get(index, text) {
       const page = await pdf.getPage(index + 1)
       try {
-        const content = await page.getTextContent()
-        const text = content.items.map(item => (item.str || '') + (item.hasEOL ? '\n' : ' ')).join('').trim()
         const ops = await page.getOperatorList()
         const hasIllustration = ops.fnArray.some((op, index) => {
           if (visual.has(op)) return true
@@ -51,12 +54,13 @@ async function pdfReader(file) {
         if (text && !text.includes('\uFFFD') && !hasIllustration) return { text }
         if (!text && !ops.fnArray.length) return { text: '' }
         const base = page.getViewport({ scale: 1 })
-        const viewport = page.getViewport({ scale: 2200 / Math.max(base.width, base.height) })
+        const diagramsOnly = text.length > 400 && !text.includes('\uFFFD')
+        const viewport = page.getViewport({ scale: (diagramsOnly ? 1550 : 2200) / Math.max(base.width, base.height) })
         const canvas = document.createElement('canvas')
         canvas.width = Math.ceil(viewport.width)
         canvas.height = Math.ceil(viewport.height)
         await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise
-        return { text, image: await jpeg(canvas) }
+        return { text, image: await jpeg(canvas), diagramsOnly }
       } finally {
         page.cleanup()
       }
@@ -64,7 +68,7 @@ async function pdfReader(file) {
   }
 }
 
-export async function prepareNotes(input, readImages, update, onFirstPage) {
+export async function prepareNotes(input, readImages, update, previewPages) {
   const files = Array.isArray(input) ? input : [input]
   const first = files[0]
   const images = files.every(file => /\.(png|jpe?g|webp)$/i.test(file.name))
@@ -75,12 +79,13 @@ export async function prepareNotes(input, readImages, update, onFirstPage) {
     : await pdfReader(first)
   const pages = Array(reader.count)
   let cursor = 0
+  let prepared = 0
   let done = 0
   let failed = false
   async function recognize(batch) {
     if (!batch.length) return
     try {
-      const result = await readImages(batch.map(p => p.image))
+      const result = await readImages(batch.map(p => p.image), batch.every(p => p.diagramsOnly))
       if (result.pages?.length !== batch.length) throw new Error('Incomplete page response.')
       batch.forEach(({ index, text }, i) => {
         const visual = result.pages[i].trim()
@@ -100,35 +105,53 @@ export async function prepareNotes(input, readImages, update, onFirstPage) {
       throw new Error('Page ' + (batch[0].index + 1) + ': ' + err.message)
     }
   }
-  async function work() {
-    while (!failed && cursor < reader.count) {
-      const start = cursor
-      cursor += 4
-      const end = Math.min(start + 4, reader.count)
-      let batch = []
-      let bytes = 0
-      for (let i = start; i < end; i++) {
-        const { text, image } = await reader.get(i)
-        if (i === 0 && text) onFirstPage?.(text)
-        if (!image) { pages[i] = text; continue }
-        if (bytes + image.size > 3400000) {
-          await recognize(batch)
-          batch = []
-          bytes = 0
-        }
-        batch.push({ index: i, text, image })
-        bytes += image.size
+  // Avoid waiting on remote OCR before looking for headings on later pages.
+  async function readText() {
+    while (cursor < reader.count) {
+      const i = cursor++
+      pages[i] = await reader.text(i)
+      prepared++
+      if (prepared % 5 === 0 || prepared === reader.count) {
+        update('Reading printed text · ' + prepared + ' of ' + reader.count + ' pages', Math.round(30 * prepared / reader.count))
       }
-      await recognize(batch)
-      if (!start) onFirstPage?.(pages.find(Boolean))
-      done += end - start
-      update('Read ' + done + ' of ' + reader.count + ' pages', 10 + Math.round(done * 45 / reader.count))
     }
   }
+  const batches = []
+  let active = []
+  let bytes = 0
+  const flush = () => {
+    if (!active.length) return
+    const current = active
+    active = []
+    bytes = 0
+    const task = recognize(current).then(() => {
+      done += current.length
+      if (!failed) {
+        update('Checked ' + done + ' of ' + reader.count + ' pages, including visuals', 30 + Math.round(done * 30 / reader.count))
+        if (!reader.text || !prepared) previewPages?.(pages.slice())
+      }
+    }).catch(error => { failed ||= error })
+    batches.push(task)
+  }
   try {
-    const tasks = Array.from({ length: 3 }, () => work().catch(err => { failed = true; throw err }))
-    const results = await Promise.allSettled(tasks)
-    if (failed) throw results.find(r => r.status === 'rejected').reason
+    if (reader.text) {
+      await Promise.all(Array.from({ length: 4 }, readText))
+      previewPages?.(pages.slice())
+      prepared = pages.filter(Boolean).length
+      update('Text read · Checking diagrams and scans across ' + reader.count + ' pages', 30)
+    }
+    for (let i = 0; i < reader.count && !failed; i++) {
+      const { text, image, diagramsOnly } = await reader.get(i, pages[i])
+      if (!image) { pages[i] = text; done++; continue }
+      if (bytes + image.size > 3400000 || active.length === 4 ||
+          (active.length && active[0].diagramsOnly !== diagramsOnly)) flush()
+      if (batches.length >= 4) await batches.shift()
+      active.push({ index: i, text, image, diagramsOnly })
+      bytes += image.size
+    }
+    if (!failed) flush()
+    await Promise.all(batches)
+    if (failed) throw failed
   } finally {
     await reader.close?.()
   }

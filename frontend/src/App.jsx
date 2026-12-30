@@ -173,6 +173,7 @@ export default function App() {
     const id = ++uploadId.current
     setPreview([])
     startOptimisticProgress(file[0]?.name || file.name, language)
+    setActiveJob(prev => ({ ...prev, fromNotes: true, progress_pct: 0 }))
     stopPolling()
     try {
       const job = await api.generateFromNotes(file, language, (stage_label, progress_pct) => {
@@ -229,15 +230,29 @@ export default function App() {
 
       {view === 'generating' && (
         <main className="mx-auto max-w-7xl px-4 py-12 sm:px-6 lg:px-8">
-          {preview.length > 0 && (
-            <section className="mx-auto mb-5 max-w-3xl">
-              <h2 className="mb-2 text-lg font-bold">Start watching while we prepare the full lesson</h2>
-              <div className="grid gap-2 sm:grid-cols-3">
+          {activeJob?.fromNotes ? (
+            <section className="mx-auto mb-6 max-w-5xl rounded-2xl border border-white/15 bg-slate-950/80 p-5">
+              <div className="flex items-center gap-3">
+                <span className="h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-emerald-400 border-t-transparent" />
+                <h1 className="truncate text-lg font-bold">Building your lesson · {activeJob.topic}</h1>
+              </div>
+              <p role="status" className="mt-2 text-sm text-emerald-200">{activeJob.stage_label}</p>
+              <p className="mt-2 text-sm text-slate-300">Your full chapter list and AI lesson will open automatically.</p>
+            </section>
+          ) : <ProgressPipeline job={activeJob} />}
+          {activeJob?.fromNotes && preview.length > 0 && (
+            <section className="mx-auto max-w-5xl">
+              <h2 className="text-lg font-bold">YouTube previews · {preview.length} available so far</h2>
+              <p className="mb-4 mt-1 text-sm text-slate-300">Open a preview in another tab while the rest of your notes are processed.</p>
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 {preview.map(video => (
                   <a key={video.id} href={'https://www.youtube.com/watch?v=' + encodeURIComponent(video.id)}
                     target="_blank" rel="noopener noreferrer"
-                    className="glass-card rounded-xl p-2 text-sm hover:text-emerald-300">
-                    <img alt="" className="mb-2 aspect-video rounded-lg object-cover"
+                    className="glass-card rounded-xl p-3 text-sm hover:text-emerald-300">
+                    <div className="mb-2 truncate text-xs font-semibold text-emerald-300" title={video.subject}>
+                      Page {video.page} · {video.subject}
+                    </div>
+                    <img alt="" className="mb-2 aspect-video w-full rounded-lg object-cover"
                       src={'https://i.ytimg.com/vi/' + video.id + '/mqdefault.jpg'} />
                     <strong className="line-clamp-2">{video.title}</strong>
                     <span className="text-xs text-slate-400">{video.channel}</span>
@@ -246,7 +261,6 @@ export default function App() {
               </div>
             </section>
           )}
-          <ProgressPipeline job={activeJob} />
           {activeJob?.status === 'failed' && (
             <div className="mt-6 text-center">
               <button
