@@ -276,6 +276,51 @@ Return ONLY valid JSON:
     return generate_json(prompt, temperature=0.1, fast_json=True)
 
 
+def _source_outline(chunk: str, index: int, language: str) -> dict:
+    """Extract literal headings and supporting excerpts when the planner is unavailable."""
+    pages = re.split(r"(?im)^\s*\[(?:page|slide) \d+\]\s*$", chunk)
+    pages = [[re.sub(r"\s+", " ", line).strip() for line in page.splitlines()
+              if line.strip()] for page in pages if page.strip()]
+    counts = {}
+    for lines in pages:
+        for line in set(lines):
+            counts[line] = counts.get(line, 0) + 1
+    topics = []
+    for lines in pages:
+        headings = []
+        for pos, line in enumerate(lines):
+            label = re.sub(r"^\d+(?:\.\d+)*[.)]?\s+", "", line).strip(" :#")
+            if not (4 <= len(label) <= 100 and len(label.split()) <= 12):
+                continue
+            if not any(c.isalpha() for c in label) or re.search(r"@|https?://|[.!;]$", label):
+                continue
+            if counts[line] > 1 and len(pages) > 1:
+                continue
+            if re.fullmatch(r"(module|unit|chapter|page|slide)\s*[\divx]+", label, re.I):
+                continue
+            if (line.startswith("#") or line.endswith((":", "?")) or label.isupper()
+                    or line[0].isdigit() or label.istitle() or pos == 0):
+                headings.append((pos, label))
+        if not headings:
+            line = max(lines, key=len)
+            headings = [(0, " ".join(line.split()[:8])[:90])]
+        for n, (pos, title) in enumerate(headings):
+            end = headings[n + 1][0] if n + 1 < len(headings) else len(lines)
+            excerpt = " ".join(lines[pos + 1:end]) or lines[pos]
+            topics.append({"title": title, "description": excerpt[:400], "key_concepts": [],
+                           "search_query": f"{title} explained in {language}"})
+    # Keep adjacent headings together when notes have many short bullet labels.
+    if len(topics) > 12:
+        width = math.ceil(len(topics) / 12)
+        grouped = []
+        for start in range(0, len(topics), width):
+            group = topics[start:start + width]
+            grouped.append({**group[0], "key_concepts": [t["title"] for t in group[1:]]})
+        topics = grouped
+    return {"subtopics": topics, "fallback_section": index,
+            "lesson_title": topics[0]["title"] if topics else "", "summary": ""}
+
+
 def analyse_uploaded_notes(
     extracted_text: str,
     filename: str,
@@ -296,10 +341,22 @@ def analyse_uploaded_notes(
 
     def analyse(pair):
         index, chunk = pair
-        result = _analyse_single_chunk(chunk, index, len(chunks), filename, lang_name, lang_code)
-        if not result.get("subtopics"):
-            raise ValueError(f"No topics were identified in section {index}. Please check its clarity.")
-        return result
+        try:
+            result = _analyse_single_chunk(chunk, index, len(chunks), filename, lang_name, lang_code)
+            topics = result.get("subtopics") if isinstance(result, dict) else None
+            if (isinstance(topics, list) and topics
+                    and isinstance(result.get("lesson_title", ""), str)
+                    and isinstance(result.get("summary", ""), str) and all(
+                isinstance(t, dict) and isinstance(t.get("title"), str) and t["title"].strip()
+                and isinstance(t.get("key_concepts", []), list)
+                and all(isinstance(term, str) for term in t.get("key_concepts", []))
+                and all(isinstance(t.get(k, ""), str) for k in ("description", "difficulty", "search_query"))
+                for t in topics
+            )):
+                return result
+        except (RuntimeError, ValueError, TimeoutError):
+            pass
+        return _source_outline(chunk, index, lang_name)
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         results = list(pool.map(analyse, enumerate(chunks, 1)))
@@ -323,9 +380,10 @@ def analyse_uploaded_notes(
 
     return {
         "lesson_title": res.get("lesson_title") or f"Study Plan: {filename}",
-        "summary": res.get("summary") or f"Complete video curriculum covering {filename}.",
+        "summary": res.get("summary") or "Topics identified from the text of your notes.",
         "difficulty_range": f"Full Module ({len(final_subtopics)} Chapters)",
         "chunks_processed": len(chunks),
+        "fallback_sections": [r["fallback_section"] for r in results if "fallback_section" in r],
         "target_chapters": target_total,
         "subtopics": final_subtopics,
     }

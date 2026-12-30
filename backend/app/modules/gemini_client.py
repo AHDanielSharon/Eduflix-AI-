@@ -29,7 +29,7 @@ def generate_text(prompt: str, system_instruction: str | None = None, temperatur
 
     client = genai.Client(
         api_key=settings.gemini_api_key,
-        http_options={"api_version": "v1beta", "timeout": 65000, "retry_options": {"attempts": 1}} if fast_json else None,
+        http_options={"api_version": "v1beta", "timeout": 65000 if schema else 12000, "retry_options": {"attempts": 1}} if fast_json else None,
     )
 
     candidate_models = [settings.gemini_model]
@@ -66,9 +66,14 @@ def generate_text(prompt: str, system_instruction: str | None = None, temperatur
                     break
                 raise
 
-    raise RuntimeError(
-        "Gemini is temporarily busy (high demand / 503). Please wait a few seconds and try again."
-    ) from last_exc
+    code = getattr(last_exc, "code", None)
+    message = {
+        429: "The AI request limit was reached. Retry after the quota resets.",
+        503: "The AI service is temporarily unavailable. Please retry.",
+        403: "The AI service denied access. Check the configured API key and model.",
+        404: "The configured AI model is unavailable.",
+    }.get(code, "The AI request could not be completed. Please retry.")
+    raise RuntimeError(message) from last_exc
 
 
 def extract_json_payload(raw_text: str) -> Any:

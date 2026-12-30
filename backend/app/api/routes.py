@@ -441,6 +441,13 @@ def _execute_turbo_live_plan(
     if source_note_warning:
         warnings.append(source_note_warning)
 
+    if plan.get("fallback_sections"):
+        sections = ", ".join(map(str, plan["fallback_sections"]))
+        warnings.append(
+            f"AI planning was unavailable for section(s) {sections}. "
+            "We used headings and excerpts from your notes for those sections. "
+            "Some topics may be missing. The extracted text is available below."
+        )
     if "[Visual annotations unavailable on this page]" in source_notes_text:
         warnings.append("Some diagrams could not be read. The lesson uses the printed text on those pages.")
     subtopics = plan.get("subtopics", [])
@@ -768,10 +775,6 @@ def _run_notes_pipeline_job(
             topic=plan.get("lesson_title", filename),
             plan=plan,
             lang_code=lang_code,
-            source_note_warning=(
-                f"Scaled dynamically from your uploaded notes: {filename} "
-                f"({unit_count} {unit_label}(s) -> {actual_count} chapters)."
-            ),
             source_notes_text=extracted_text,
         )
     except Exception as exc:

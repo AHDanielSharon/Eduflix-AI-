@@ -15,6 +15,7 @@ export default function App() {
   const [error, setError] = useState('')
   const [preview, setPreview] = useState([])
   const uploadId = useRef(0)
+  const pendingUpload = useRef(null)
   const pollRef = useRef(null)
 
   const loadBootstrap = async () => {
@@ -96,6 +97,7 @@ export default function App() {
 
   const handleGoHome = () => {
     uploadId.current++
+    pendingUpload.current = null
     setPreview([])
     stopPolling()
     setView('home')
@@ -129,10 +131,11 @@ export default function App() {
     pollRef.current = setInterval(async () => {
       try {
         const latest = await api.getJob(jobId)
-        setActiveJob(latest)
+        setActiveJob({ ...latest, fromNotes: Boolean(extra.autoTeach) })
         if (latest.status === 'completed' && latest.lesson_id) {
           stopPolling()
           const detail = await api.getLesson(latest.lesson_id)
+          if (extra.autoTeach) pendingUpload.current = null
           setActiveLesson({ ...detail, ...extra })
           setView('lesson')
           loadBootstrap()
@@ -141,7 +144,9 @@ export default function App() {
         }
       } catch (err) {
         stopPolling()
-        setError(err.message)
+        if (extra.autoTeach) {
+          setActiveJob(prev => ({ ...prev, fromNotes: true, status: 'failed', error_message: err.message }))
+        } else setError(err.message)
       }
     }, 350)
   }
@@ -168,25 +173,28 @@ export default function App() {
     }
   }
 
-  const handleGenerateFromNotes = async (file, language = 'en') => {
+  const handleGenerateFromNotes = async (file, language = 'en', session = {}) => {
+    pendingUpload.current = { file, language, session }
     setError('')
     const id = ++uploadId.current
-    setPreview([])
+    if (!session.searches) setPreview([])
     startOptimisticProgress(file[0]?.name || file.name, language)
     setActiveJob(prev => ({ ...prev, fromNotes: true, progress_pct: 0 }))
     stopPolling()
     try {
       const job = await api.generateFromNotes(file, language, (stage_label, progress_pct) => {
+        if (id !== uploadId.current) return
         setActiveJob(prev => ({ ...prev, stage_label, progress_pct,
           stage: progress_pct >= 60 ? 'searching_sources' : 'understanding_topic' }))
       }, videos => {
         if (id === uploadId.current) setPreview(videos)
-      })
+      }, session)
       if (id !== uploadId.current) return
-      setActiveJob(job)
+      setActiveJob({ ...job, fromNotes: true })
       if (job.status === 'failed') throw new Error(job.error_message || 'Unable to analyse these notes.')
       if (job.status === 'completed' && job.lesson_id) {
         const detail = job.lesson || await api.getLesson(job.lesson_id)
+        pendingUpload.current = null
         setActiveLesson({ ...detail, autoTeach: true, firstSection: job.firstSection })
         setView('lesson')
         loadBootstrap()
@@ -194,10 +202,15 @@ export default function App() {
       }
       pollJobUntilDone(job.id, { autoTeach: true, firstSection: job.firstSection })
     } catch (err) {
+      if (id !== uploadId.current) return
       stopPolling()
-      setView('home')
-      setError(err.message)
+      setActiveJob(prev => ({ ...prev, fromNotes: true, status: 'failed', error_message: err.message }))
     }
+  }
+
+  const retryNotes = () => {
+    const pending = pendingUpload.current
+    if (pending) handleGenerateFromNotes(pending.file, pending.language, pending.session)
   }
 
   return (
@@ -232,12 +245,23 @@ export default function App() {
         <main className="mx-auto max-w-7xl px-4 py-12 sm:px-6 lg:px-8">
           {activeJob?.fromNotes ? (
             <section className="mx-auto mb-6 max-w-5xl rounded-2xl border border-white/15 bg-slate-950/80 p-5">
+              {activeJob.status === 'failed' ? (
+                <div role="alert">
+                  <h1 className="text-lg font-bold">Your upload is still here</h1>
+                  <p className="my-2 text-sm text-slate-200">{activeJob.error_message}</p>
+                  <p className="mb-4 text-sm text-slate-300">Keep this tab open. Retry reuses completed pages and keeps your previews.</p>
+                  <button onClick={retryNotes} className="neon-btn rounded-xl px-5 py-3 text-sm font-bold">Retry with these notes</button>
+                </div>
+              ) : (
+                <>
               <div className="flex items-center gap-3">
                 <span className="h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-emerald-400 border-t-transparent" />
                 <h1 className="truncate text-lg font-bold">Building your lesson · {activeJob.topic}</h1>
               </div>
               <p role="status" className="mt-2 text-sm text-emerald-200">{activeJob.stage_label}</p>
               <p className="mt-2 text-sm text-slate-300">Your full chapter list and AI lesson will open automatically.</p>
+                </>
+              )}
             </section>
           ) : <ProgressPipeline job={activeJob} />}
           {activeJob?.fromNotes && preview.length > 0 && (

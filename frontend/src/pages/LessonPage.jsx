@@ -274,6 +274,15 @@ export default function LessonPage({ lesson: initialLesson, onGoHome }) {
         </details>
       )}
 
+      {lesson.source_notes_text && (
+        <details className="mb-5 rounded-xl border border-white/10 bg-black/20 p-4">
+          <summary className="cursor-pointer text-sm text-slate-200">Read extracted notes</summary>
+          <div className="mt-3 max-h-96 overflow-y-auto whitespace-pre-wrap text-sm leading-6 text-slate-200">
+            {lesson.source_notes_text}
+          </div>
+        </details>
+      )}
+
       {/* Navigation Tabs */}
       <div className="mb-6 flex flex-wrap gap-2 border-b border-white/10 pb-3">
         {TABS.map((tab) => {

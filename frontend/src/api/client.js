@@ -53,14 +53,14 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ topic, mode, language }),
     }),
-  generateFromNotes: async (input, language = 'en', update = () => {}, preview = () => {}) => {
+  generateFromNotes: async (input, language = 'en', update = () => {}, preview = () => {}, session = {}) => {
     const read = async (images, diagramsOnly) => {
       const body = new FormData()
       if (diagramsOnly) body.append('diagrams_only', 'true')
       images.forEach(image => body.append('files', image, 'page.jpg'))
       return upload('/notes/read-images', body)
     }
-    const searches = new Map()
+    const searches = session.searches ||= new Map()
     const showPreviews = pages => {
       const topics = previewTopics(pages)
       const publish = () => {
@@ -84,7 +84,8 @@ export const api = {
           .then(results => { entry.results = results; publish() }).catch(() => {})
       }
     }
-    const file = await prepareNotes(input, read, update, showPreviews)
+    const file = session.prepared ||= await prepareNotes(input, read, update, showPreviews, session)
+
     if (file.size > 4000000) throw new Error('The extracted document exceeds 4 MB. Split it into smaller chapters.')
     update('Identifying topics and finding YouTube videos...', 60)
     const body = new FormData()
@@ -96,9 +97,9 @@ export const api = {
       const source = (await file.text()).trim()
       if (source) {
         if (!searches.size) showPreviews([source])
-        firstSection = api.generateRevisionVideo('pending-notes', {
+        firstSection = session.firstSection ||= api.generateRevisionVideo('pending-notes', {
           topic: file.name.replace(/\.[^.]+$/, ''), source_notes_text: source,
-        }, 0).catch(() => null)
+        }, 0).catch(() => { session.firstSection = null; return null })
       }
     }
     const job = await upload('/lessons/generate-from-notes', body)

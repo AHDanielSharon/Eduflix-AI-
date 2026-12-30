@@ -68,7 +68,7 @@ async function pdfReader(file) {
   }
 }
 
-export async function prepareNotes(input, readImages, update, previewPages) {
+export async function prepareNotes(input, readImages, update, previewPages, session = {}) {
   const files = Array.isArray(input) ? input : [input]
   const first = files[0]
   const images = files.every(file => /\.(png|jpe?g|webp)$/i.test(file.name))
@@ -77,7 +77,8 @@ export async function prepareNotes(input, readImages, update, previewPages) {
   const reader = images
     ? { count: files.length, get: async i => ({ image: await photo(files[i]) }) }
     : await pdfReader(first)
-  const pages = Array(reader.count)
+  const pages = session.pages ||= Array(reader.count)
+  const finished = session.finished ||= new Set()
   let cursor = 0
   let prepared = 0
   let done = 0
@@ -89,6 +90,7 @@ export async function prepareNotes(input, readImages, update, previewPages) {
       if (result.pages?.length !== batch.length) throw new Error('Incomplete page response.')
       batch.forEach(({ index, text }, i) => {
         const visual = result.pages[i].trim()
+        finished.add(index)
         pages[index] = text && !visual.includes(text) ? [text, visual].join('\n') : visual
       })
     } catch (err) {
@@ -109,7 +111,7 @@ export async function prepareNotes(input, readImages, update, previewPages) {
   async function readText() {
     while (cursor < reader.count) {
       const i = cursor++
-      pages[i] = await reader.text(i)
+      if (!finished.has(i)) pages[i] = await reader.text(i)
       prepared++
       if (prepared % 5 === 0 || prepared === reader.count) {
         update('Reading printed text · ' + prepared + ' of ' + reader.count + ' pages', Math.round(30 * prepared / reader.count))
@@ -141,8 +143,9 @@ export async function prepareNotes(input, readImages, update, previewPages) {
       update('Text read · Checking diagrams and scans across ' + reader.count + ' pages', 30)
     }
     for (let i = 0; i < reader.count && !failed; i++) {
+      if (finished.has(i)) { done++; continue }
       const { text, image, diagramsOnly } = await reader.get(i, pages[i])
-      if (!image) { pages[i] = text; done++; continue }
+      if (!image) { pages[i] = text; finished.add(i); done++; continue }
       if (bytes + image.size > 3400000 || active.length === 4 ||
           (active.length && active[0].diagramsOnly !== diagramsOnly)) flush()
       if (batches.length >= 4) await batches.shift()
